@@ -2,13 +2,13 @@
   "chainId": 31337,
   "networkName": "anvil",
   "deploymentStatus": "completed",
-  "extractedAt": "2026-11-21T21:26:27.841Z",
+  "extractedAt": "2026-11-28T13:03:32.950Z",
   "contracts": {
     "PhUSD": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "deployed": true,
       "configured": true,
-      "deployGas": 867184,
+      "deployGas": 867186,
       "configGas": 0
     },
     "USDC": {
@@ -29,7 +29,7 @@
       "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deployed": true,
       "configured": true,
-      "deployGas": 1142463,
+      "deployGas": 1142465,
       "configGas": 0
     },
     "USDe": {
@@ -43,7 +43,7 @@
       "address": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
       "deployed": true,
       "configured": true,
-      "deployGas": 1142248,
+      "deployGas": 1142249,
       "configGas": 0
     },
     "Dola": {
@@ -78,35 +78,35 @@
       "address": "0x9A676e781A523b5d0C0e43731313A708CB607508",
       "deployed": true,
       "configured": true,
-      "deployGas": 616454,
+      "deployGas": 616453,
       "configGas": 0
     },
     "WBTC": {
       "address": "0x0B306BF915C4d645ff596e518fAf3F9669b97016",
       "deployed": true,
       "configured": true,
-      "deployGas": 580990,
+      "deployGas": 580991,
       "configGas": 0
     },
     "Pauser": {
       "address": "0x6D712CB50297b97b79dE784d10F487C00d7f8c2C",
       "deployed": true,
       "configured": true,
-      "deployGas": 1524094,
+      "deployGas": 1524097,
       "configGas": 0
     },
     "AutoDOLA": {
       "address": "0x9A9f2CCfdE556A7E9Ff0848998Aa4a0CFD8863AE",
       "deployed": true,
       "configured": true,
-      "deployGas": 1220163,
+      "deployGas": 1220164,
       "configGas": 0
     },
     "YieldStrategyDolaLegacy": {
       "address": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed",
       "deployed": true,
       "configured": true,
-      "deployGas": 2901161,
+      "deployGas": 2901166,
       "configGas": 0
     },
     "SDOLA": {
@@ -134,7 +134,7 @@
       "address": "0x4ed7c70F96B99c776995fB64377f0d4aB3B0e1C1",
       "deployed": true,
       "configured": true,
-      "deployGas": 2899935,
+      "deployGas": 2899936,
       "configGas": 0
     },
     "USDeAMMAdapter": {
@@ -148,7 +148,7 @@
       "address": "0xa85233C63b9Ee964Add6F2cffe00Fd84eb32338f",
       "deployed": true,
       "configured": true,
-      "deployGas": 3111228,
+      "deployGas": 3111230,
       "configGas": 0
     },
     "PhusdStableMinter": {
@@ -183,7 +183,7 @@
       "address": "0x5eb3Bc0a489C5A8288765d2336659EbCA68FCd00",
       "deployed": true,
       "configured": true,
-      "deployGas": 2735293,
+      "deployGas": 2735295,
       "configGas": 0
     },
     "UniswapV2Router": {
@@ -197,7 +197,7 @@
       "address": "0x4EE6eCAD1c2Dae9f525404De8555724e3c35d07B",
       "deployed": true,
       "configured": true,
-      "deployGas": 2465651,
+      "deployGas": 2465653,
       "configGas": 0
     },
     "UniboostSCX": {
@@ -225,7 +225,7 @@
       "address": "0xfbC22278A96299D91d41C453234d97b4F5Eb9B2d",
       "deployed": true,
       "configured": true,
-      "deployGas": 2882231,
+      "deployGas": 2882233,
       "configGas": 0
     },
     "BalancerPoolerMintDebtHook": {
@@ -288,7 +288,7 @@
       "address": "0x1f10F3Ba7ACB61b2F50B9d6DdCf91a6f787C0E82",
       "deployed": true,
       "configured": true,
-      "deployGas": 2393764,
+      "deployGas": 2393766,
       "configGas": 0
     },
     "NudgeStreamer": {
@@ -365,7 +365,7 @@
       "address": "0xaC9fCBA56E42d5960f813B9D0387F3D3bC003338",
       "deployed": true,
       "configured": true,
-      "deployGas": 2417950,
+      "deployGas": 2417951,
       "configGas": 0
     },
     "RatchetBatchNFTMinter": {
@@ -379,21 +379,21 @@
       "address": "0x8bEe2037448F096900Fd9affc427d38aE6CC0350",
       "deployed": true,
       "configured": true,
-      "deployGas": 1999909,
+      "deployGas": 1999910,
       "configGas": 0
     },
     "StableStakerV2": {
       "address": "0xcC4c41415fc68B2fBf70102742A83cDe435e0Ca7",
       "deployed": true,
       "configured": true,
-      "deployGas": 4058933,
+      "deployGas": 4058939,
       "configGas": 0
     },
     "ViewRouter": {
       "address": "0x90b97E83e22AFa2e6A96b3549A0E495D5Bae61aF",
       "deployed": true,
       "configured": true,
-      "deployGas": 517008,
+      "deployGas": 517009,
       "configGas": 0
     },
     "UniswapHelper": {
@@ -428,14 +428,14 @@
       "address": "0x696358bBb1a743052E0E87BeD78AAd9d18f0e1F4",
       "deployed": true,
       "configured": true,
-      "deployGas": 716285,
+      "deployGas": 716293,
       "configGas": 0
     },
     "NudgeDiscountBatchMinter": {
       "address": "0x49149a233de6E4cD6835971506F47EE5862289c1",
       "deployed": true,
       "configured": true,
-      "deployGas": 3971923,
+      "deployGas": 3971933,
       "configGas": 0
     },
     "AntimatterBooster": {
@@ -443,6 +443,34 @@
       "deployed": true,
       "configured": true,
       "deployGas": 1774349,
+      "configGas": 0
+    },
+    "NudgeStreamerV2": {
+      "address": "0x68d2Ecd85bDEbfFd075Fb6D87fFD829AD025DD5C",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "NudgeDiscountLockableBatchMinter": {
+      "address": "0xc4Fe39a1588807CfF8d8897050c39F065eBAb0B8",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 6666894,
+      "configGas": 0
+    },
+    "StepLockGate": {
+      "address": "0xA4aE77554847958aC0854f06601267c9F9C75dfD",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 2204380,
+      "configGas": 0
+    },
+    "UsdcToWbtcAccumulator": {
+      "address": "0xf274De14171Ab928A5Ec19928cE35FaD91a42B64",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 2021239,
       "configGas": 0
     },
     "BalancerLPMigrator": {

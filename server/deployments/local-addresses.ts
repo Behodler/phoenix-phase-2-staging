@@ -1,4 +1,4 @@
-// Generated from local.json on 2026-11-21T21:26:27.999Z
+// Generated from local.json on 2026-11-28T13:03:33.043Z
 // Chain ID: 31337 (anvil)
 
 import { ContractAddresses } from './addresses';
@@ -67,6 +67,10 @@ export const anvilAddresses: ContractAddresses = {
   NFTBonfire: "0x696358bBb1a743052E0E87BeD78AAd9d18f0e1F4",
   NudgeDiscountBatchMinter: "0x49149a233de6E4cD6835971506F47EE5862289c1",
   AntimatterBooster: "0x930b218f3e63eE452c13561057a8d5E61367d5b7",
+  NudgeStreamerV2: "0x68d2Ecd85bDEbfFd075Fb6D87fFD829AD025DD5C",
+  NudgeDiscountLockableBatchMinter: "0xc4Fe39a1588807CfF8d8897050c39F065eBAb0B8",
+  StepLockGate: "0xA4aE77554847958aC0854f06601267c9F9C75dfD",
+  UsdcToWbtcAccumulator: "0xf274De14171Ab928A5Ec19928cE35FaD91a42B64",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 

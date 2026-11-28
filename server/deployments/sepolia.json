@@ -2,7 +2,7 @@
   "chainId": 11155111,
   "networkName": "sepolia",
   "deploymentStatus": "completed",
-  "extractedAt": "2026-11-21T12:13:00.794Z",
+  "extractedAt": "2026-11-28T13:11:36.994Z",
   "contracts": {
     "PhUSD": {
       "address": "0x232b6B53e6B763d7E294e9398858C487ae8f9e1f",
@@ -439,6 +439,34 @@
       "configGas": 0
     },
     "AntimatterBooster": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "NudgeStreamerV2": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "NudgeDiscountLockableBatchMinter": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "StepLockGate": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "UsdcToWbtcAccumulator": {
       "address": "0x0000000000000000000000000000000000000000",
       "deployed": false,
       "configured": false,

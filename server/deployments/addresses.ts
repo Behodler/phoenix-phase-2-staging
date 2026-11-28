@@ -1,4 +1,4 @@
-// Generated interface from local.json on 2026-11-21T21:26:27.995Z
+// Generated interface from local.json on 2026-11-28T13:03:33.041Z
 // Chain ID: 31337 (anvil)
 // This interface can be copied directly into UI projects
 
@@ -66,5 +66,9 @@ export interface ContractAddresses {
   NFTBonfire: string;
   NudgeDiscountBatchMinter: string;
   AntimatterBooster: string;
+  NudgeStreamerV2: string;
+  NudgeDiscountLockableBatchMinter: string;
+  StepLockGate: string;
+  UsdcToWbtcAccumulator: string;
   BalancerLPMigrator: string;
 }
