@@ -19,7 +19,9 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///        Index 2: SCX     - Uniboost (story-070; replaced the SCX Burner)
 ///        Index 3: Flax    - Uniboost (story-070; replaced the Flax Burner)
 ///        Index 4: USDS    - UniPoolerV2 (Balancexit cutover; the retired Balancer pooler before it)
-///        Index 5: WBTC    - Gather
+///        Index 5: WBTC    - UsdcToWbtcAccumulator (story-141 step-lock; pays USDC, the
+///                           dispatcher later buys WBTC). Was Gather (paid WBTC). The
+///                           "WBTC-*" field names are kept; allowance/balance follow primeToken().
 ///        Index 6: (skipped) - disabled "bugged pooler" slot on mainnet (story-048); a
 ///                             disabled placeholder dispatcher mirrors it on Anvil so that
 ///                             dispatcher indices line up across networks. Not user-facing.
@@ -32,8 +34,9 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///      dispatchers at indices 1/2/3 charge USDC (their primeToken), not EYE/SCX/Flax, so
 ///      the "EYE/SCX/Flax" allowance/balance fields now report the user's USDC — which is
 ///      what actually gates the mint. Field NAMES are retained verbatim for ABI/consumer
-///      stability; only the sourced values changed. Indices 4/5/7 are unaffected because
-///      their primeToken already equals the label token (USDS/WBTC/USDC).
+///      stability; only the sourced values changed. Indices 4/7 are unaffected because
+///      their primeToken already equals the label token (USDS/USDC). Story 141 moved index 5
+///      from WBTC to USDC payment, so its "WBTC" allowance/balance fields now report USDC.
 ///
 ///      Burn totals (EYE/SCX/Flax) are read from BurnRecorder and retained for ABI
 ///      compatibility; because Uniboost does not burn, these now read 0 on Anvil.
@@ -162,7 +165,8 @@ contract MintPageView is IPageView {
         //                          Balancer pooler before it; the bugged index-6 pooler is disabled).
         _fillTokenData(data, 18, 4, user);
 
-        // WBTC (dispatcher index 5)
+        // WBTC NFT (dispatcher index 5 — UsdcToWbtcAccumulator since story 141; mint token USDC
+        //          via primeToken(), the label stays "WBTC")
         _fillTokenData(data, 24, 5, user);
 
         // Ratchet (dispatcher index 7 — NudgeRatchet. Index 6 is skipped because on

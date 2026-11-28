@@ -155,6 +155,15 @@ contract AcceptNudgeDiscountLocal is Script {
         require(e.m.router() == e.router && e.m.pair() == e.pair && e.m.phUSD() == address(e.phUSD), "swap route");
         require(address(e.m.mintDebtHook()) == e.hook && e.m.nftStaker() == e.nftStaker, "hook / staker");
         require(e.nft.authorizedMinters(address(e.m)), "minter lacks mintFor authority");
+        // Story 141: DeployMocks Phase 11.21 FREEZES this minter (off PauserV2, pauser = deployer,
+        // paused) and moves every donor to the lockable successor, which has its own acceptance
+        // (`step-lock:acceptance-local`). This script still exercises the frozen minter's maths, so it
+        // unpauses it ON THE FORK ONLY (simulation, nothing is broadcast) through its own pauser.
+        if (e.m.paused()) {
+            vm.prank(e.m.pauser());
+            e.m.unpause();
+            console.log("  (story 141) frozen minter unpaused on the simulation fork only");
+        }
         console.log("NudgeDiscountBatchMinter:", address(e.m));
     }
 

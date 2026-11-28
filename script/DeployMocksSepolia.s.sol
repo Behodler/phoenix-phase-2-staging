@@ -71,6 +71,13 @@ import {NudgeStreamer} from "nft-staking/NudgeStreamer.sol";
 // `BatchNFTMinterNudgeDiscount` is the ONLY donor sink, wired as the mainnet cutover wires it.
 import {BatchNFTMinterNudgeDiscount} from "nft-staking/BatchNFTMinterNudgeDiscount.sol";
 import {ISkyPSM as INudgeDiscountPSM} from "nft-staking/interfaces/ISkyPSM.sol";
+// Story 141 (step-lock): the same wiring DeployMocks Phase 11.21 runs, through the shared library.
+import {BatchNFTMinterNudgeDiscountLockable} from "nft-staking/BatchNFTMinterNudgeDiscountLockable.sol";
+import {StepLockGate} from "nft-staking/StepLockGate.sol";
+import {NudgeStreamerV2} from "nft-staking/NudgeStreamerV2.sol";
+import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
+import {MockUniswapV3SwapRouter} from "../src/mocks/MockUniswapV3SwapRouter.sol";
+import {StepLockLocalWiring} from "./helpers/StepLockLocalWiring.sol";
 import {IMintDebtRatio} from "nft-staking/interfaces/IMintDebtRatio.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {NFTStakerDepletionV2} from "nft-staking/NFTStakerDepletionV2.sol";
@@ -341,7 +348,9 @@ contract DeployMocksSepolia is Script {
     // Same derivation as DeployMocks' SYA_GATE_OFF_PROBE.
     address constant SYA_GATE_OFF_PROBE = address(uint160(uint256(keccak256("story-130 SYA gate-off probe"))));
     // Every pausable contract this script registers on PauserV2 (asserted exactly at the end).
-    uint256 constant EXPECTED_PAUSER_REGISTRANTS = 12;
+    // Story 141: 12 -> 13. Phase 11.21 unregisters the frozen nudge-discount minter and registers the
+    // lockable successor and the StepLockGate (the UsdcToWbtcAccumulator is deliberately NOT registered, D4).
+    uint256 constant EXPECTED_PAUSER_REGISTRANTS = 13;
 
     // Deployment addresses
     MockPhUSD public phUSD;
@@ -474,6 +483,14 @@ contract DeployMocksSepolia is Script {
     // Six donors route through it: Uniboost x3, UniPoolerV2 (index 4), the index-7 NudgeRatchet and
     // StableYieldAccumulator.
     NudgeStreamer public nudgeStreamer;
+
+    // Story 141 (step-lock), Phase 11.21: the lockable successor (`NudgeDiscountLockableBatchMinter`),
+    // its gate, the metered V2 streamer and the USDC index-5 dispatcher. The Phase 3.7 minter above is
+    // frozen there and keeps its `NudgeDiscountBatchMinter` key.
+    BatchNFTMinterNudgeDiscountLockable public lockableMinter;
+    StepLockGate public stepLockGate;
+    NudgeStreamerV2 public nudgeStreamerV2;
+    UsdcToWbtcAccumulator public usdcToWbtcAccumulator;
 
     // Story 080: the evergreen staker the local chain ends on, and the Antimatter reward token it
     // pays. Antimatter REPLACES phUSD as the reward token (it is not paid alongside it); V2 still
@@ -1535,6 +1552,14 @@ contract DeployMocksSepolia is Script {
         // NudgeRatchet), stakes all of them in RatchetNFTStaker, then index 7 is disabled.
         _mintStakeAndShutdownRatchet(deployer);
 
+        // ====== PHASE 11.21: Step lock (story 141, ports DeployMocks Phase 11.21) ======
+        // After 11.19, whose ratchet mints still stream into the old minter (it asserts that sink).
+        // Same `StepLockLocalWiring` sequence as anvil: NudgeStreamerV2 + the lockable minter, the old
+        // minter frozen, StepLockGate, donors -> lockable + V2, index 5 -> UsdcToWbtcAccumulator,
+        // prices equalised (growth 2 bp), gate enabled. Then the V2 streams are seeded as 11.18 seeds
+        // the old minter, so the lockable's pot fills on the same 1-day window for UI testing.
+        _deployStepLock(deployer);
+
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
         _markConfigured("MockPhUSD", 0);
         _markConfigured("MockUSDC", 0);
@@ -1597,6 +1622,11 @@ contract DeployMocksSepolia is Script {
         _markConfigured("MintPageView", 0);
         // Story 136: NFTBonfire (deployed and wired inside _deployNFTBonfire).
         _markConfigured("NFTBonfire", 0);
+        // Story 141: the step-lock set (deployed and wired inside _deployStepLock).
+        _markConfigured("NudgeStreamerV2", 0);
+        _markConfigured("NudgeDiscountLockableBatchMinter", 0);
+        _markConfigured("StepLockGate", 0);
+        _markConfigured("UsdcToWbtcAccumulator", 0);
 
         // Track seeding completion
         _trackDeployment("Seeding", address(0), 0);
@@ -1937,7 +1967,7 @@ contract DeployMocksSepolia is Script {
         expected[1] = address(uniboostStakerEYE);
         expected[2] = address(uniboostStakerSCX);
         expected[3] = address(uniboostStakerFLX);
-        expected[4] = address(nudgeDiscountMinter);
+        expected[4] = address(lockableMinter); // story 141: was the (now frozen) nudgeDiscountMinter
         expected[5] = address(minter);
         expected[6] = address(stableYieldAccumulator);
         expected[7] = address(nftMinterV2);
@@ -1945,6 +1975,7 @@ contract DeployMocksSepolia is Script {
         expected[9] = address(stableStakerV2);
         expected[10] = address(antimatter);
         expected[11] = address(nftBonfire);
+        expected[12] = address(stepLockGate); // story 141
 
         address[] memory registered = pauser.getPausableContracts();
         require(registered.length == EXPECTED_PAUSER_REGISTRANTS, "story-136: PauserV2 registrant count mismatch");
@@ -2480,15 +2511,14 @@ contract DeployMocksSepolia is Script {
         );
         require(m.maxBoost() == NUDGE_DISCOUNT_DAY1_MAX_BOOST, "story-137: maxBoost must be 0 at the end of the run");
         require(m.boostDonationSafe(), "story-137: boostDonationSafe() false at the end of the run");
-        require(pauser.isRegistered(address(m)) && m.pauser() == address(pauser), "story-137: minter not on PauserV2");
         require(m.nudgeStreamer() == address(nudgeStreamer), "story-137: minter streamer");
-
-        require(uniPoolerV2.batchMinter() == address(m), "story-137: UniPoolerV2 does not donate to the new minter");
-        require(uniboostEYE.recipient() == address(m), "story-137: UniboostEYE does not donate to the new minter");
-        require(uniboostSCX.recipient() == address(m), "story-137: UniboostSCX does not donate to the new minter");
-        require(uniboostFLX.recipient() == address(m), "story-137: UniboostFLX does not donate to the new minter");
-        require(nudgeRatchet.batchMinter() == address(m), "story-137: NudgeRatchet does not donate to the new minter");
-        require(stableYieldAccumulator.nudge() == address(m), "story-137: SYA nudge is not the new minter");
+        // Story 141: Phase 11.21 froze this minter (off PauserV2, pauser = deployer, paused) and moved
+        // every donor to the lockable successor; `_requireStory141EndState` asserts the new side.
+        require(
+            !pauser.isRegistered(address(m)) && m.pauser() == deployer && m.paused(),
+            "story-141: old nudge-discount minter not frozen"
+        );
+        _requireStory141EndState(deployer);
 
         (,,, bool ratchetDisabled) = nftMinterV2.configs(RATCHET_INDEX);
         require(
@@ -2503,7 +2533,158 @@ contract DeployMocksSepolia is Script {
             "story-137: RatchetNFTStaker id-7 balance short"
         );
         console.log("  story-137 end state asserted: discount minter (mintFor IN, deployer OUT), no old minters,");
-        console.log("  mainnet params + boostDonationSafe, all donors -> new minter, index 7 off, 5 ratchets staked");
+        console.log("  mainnet params + boostDonationSafe, frozen by story 141, index 7 off, 5 ratchets staked");
+    }
+
+    // =====================================================================
+    // Story 141: step-lock (Phase 11.21)
+    // =====================================================================
+
+    /// @dev Phase 11.21. DeployMocks `_deployStepLock`, Sepolia-parameterised: the 1-day stream window and
+    ///      the bonus streams always registered (mainnet's token set), and the V2 pot seeded afterwards.
+    ///      Sepolia has no V3 router of its own (UniswapHelper's venue mocks come from a later add-on
+    ///      script), so a dedicated, UNTRACKED `MockUniswapV3SwapRouter` is deployed as the accumulator's
+    ///      route; no USDC->WBTC rate is set on it, so `buy` reverts until phStaging2:143 configures one.
+    function _deployStepLock(address deployer) internal {
+        console.log("\n=== Phase 11.21: Step lock (story 141) ===");
+        uint256 gasBefore = gasleft();
+        (nudgeStreamerV2, lockableMinter) = StepLockLocalWiring.deployStreamerAndMinter(_stepLockMinterInputs(deployer));
+        _trackDeployment("NudgeStreamerV2", address(nudgeStreamerV2), 0);
+        _trackDeployment("NudgeDiscountLockableBatchMinter", address(lockableMinter), gasBefore - gasleft());
+
+        StepLockLocalWiring.freezeOldMinter(nudgeDiscountMinter, pauser, deployer);
+
+        gasBefore = gasleft();
+        stepLockGate = StepLockLocalWiring.deployGate(deployer, lockableMinter, nftMinterV2, pauser);
+        _trackDeployment("StepLockGate", address(stepLockGate), gasBefore - gasleft());
+
+        _repointStepLockDonors(address(lockableMinter), address(nudgeStreamerV2));
+
+        MockUniswapV3SwapRouter route = new MockUniswapV3SwapRouter();
+        gasBefore = gasleft();
+        usdcToWbtcAccumulator = StepLockLocalWiring.convertIndex5(
+            deployer, nftMinterV2, address(rewardToken), address(mockWBTC), address(route), gatherWBTCV2
+        );
+        _trackDeployment("UsdcToWbtcAccumulator", address(usdcToWbtcAccumulator), gasBefore - gasleft());
+
+        uint256 equalPrice = StepLockLocalWiring.equaliseAndEnable(nftMinterV2, stepLockGate);
+
+        // Seed the lockable minter's V2 streams, as Phase 11.18 seeds the old minter's.
+        rewardToken.mint(deployer, SEPOLIA_POT_USDC_SEED);
+        _donateToStreamV2(deployer, address(rewardToken), SEPOLIA_POT_USDC_SEED);
+        phUSD.setMinter(deployer, true);
+        phUSD.mint(deployer, SEPOLIA_POT_PHUSD_SEED);
+        phUSD.setMinter(deployer, false);
+        _requireLiveMinter(deployer, false, "deployer (after the V2 phUSD pot seed)");
+        _donateToStreamV2(deployer, address(phUSD), SEPOLIA_POT_PHUSD_SEED);
+        mockKendu.mint(deployer, SEPOLIA_POT_KENDU_SEED);
+        _donateToStreamV2(deployer, address(mockKendu), SEPOLIA_POT_KENDU_SEED);
+
+        console.log("  BatchNFTMinterNudgeDiscountLockable:", address(lockableMinter));
+        console.log("  StepLockGate (enabled):", address(stepLockGate));
+        console.log("  NudgeStreamerV2:", address(nudgeStreamerV2));
+        console.log("  UsdcToWbtcAccumulator (index 5, USDC):", address(usdcToWbtcAccumulator));
+        console.log("  equalised USDC price of indices 1/2/3/5 (6dp), growth 2 bp:", equalPrice);
+    }
+
+    function _stepLockMinterInputs(address deployer) internal view returns (StepLockLocalWiring.MinterInputs memory) {
+        require(balancerPoolerHook.ratio() == NUDGE_DISCOUNT_HOOK_RATIO, "story-141: hook ratio is not 50");
+        require(balancerPoolerHook.recipient() == address(nftStaker), "story-141: hook recipient is not NFTStaker");
+        return StepLockLocalWiring.MinterInputs({
+            owner: deployer,
+            nftMinter: nftMinterV2,
+            pauser: pauser,
+            usdc: address(rewardToken),
+            phUSD: address(phUSD),
+            kendu: address(mockKendu),
+            nftStaker: address(nftStaker),
+            mintDebtHook: address(balancerPoolerHook),
+            psm: address(mockSkyPSM),
+            susds: address(susds),
+            uniV2Router: address(uniRouter),
+            phusdSusdsPair: phusdSusdsPair,
+            streamDuration: SEPOLIA_NUDGE_DISCOUNT_STREAM_DURATION,
+            registerBonusStreams: true
+        });
+    }
+
+    /// @dev Every donor -> the lockable minter, and every streamer-routed donor -> V2 (the old
+    ///      NudgeStreamer stays for the other minters).
+    function _repointStepLockDonors(address m, address v2) internal {
+        uniPoolerV2.setBatchMinter(m);
+        uniboostEYE.setRecipient(m);
+        uniboostSCX.setRecipient(m);
+        uniboostFLX.setRecipient(m);
+        nudgeRatchet.setBatchMinter(m);
+        stableYieldAccumulator.setNudgeAddress(m);
+        uniPoolerV2.setNudgeStreamer(v2);
+        uniboostEYE.setNudgeStreamer(v2);
+        uniboostSCX.setNudgeStreamer(v2);
+        uniboostFLX.setNudgeStreamer(v2);
+        nudgeRatchet.setNudgeStreamer(v2);
+        stableYieldAccumulator.setNudgeStreamer(v2);
+        _requireStepLockDonors(m, v2);
+    }
+
+    function _requireStepLockDonors(address m, address v2) internal view {
+        require(uniPoolerV2.batchMinter() == m && uniPoolerV2.nudgeStreamer() == v2, "story-141: UniPoolerV2 donor");
+        require(uniboostEYE.recipient() == m && uniboostEYE.nudgeStreamer() == v2, "story-141: UniboostEYE donor");
+        require(uniboostSCX.recipient() == m && uniboostSCX.nudgeStreamer() == v2, "story-141: UniboostSCX donor");
+        require(uniboostFLX.recipient() == m && uniboostFLX.nudgeStreamer() == v2, "story-141: UniboostFLX donor");
+        require(nudgeRatchet.batchMinter() == m && nudgeRatchet.nudgeStreamer() == v2, "story-141: NudgeRatchet donor");
+        require(
+            stableYieldAccumulator.nudge() == m && address(stableYieldAccumulator.nudgeStreamer()) == v2,
+            "story-141: SYA donor"
+        );
+    }
+
+    /// @dev `_donateToNudgeStream`, against V2 and the lockable minter.
+    function _donateToStreamV2(address deployer, address token, uint256 amount) internal {
+        address m = address(lockableMinter);
+        uint256 before = IERC20(token).balanceOf(address(nudgeStreamerV2)) + IERC20(token).balanceOf(m);
+        uint256 donorBefore = IERC20(token).balanceOf(deployer);
+        IERC20(token).approve(address(nudgeStreamerV2), amount);
+        nudgeStreamerV2.collectNudge(m, token, amount);
+        IERC20(token).approve(address(nudgeStreamerV2), 0);
+        require(
+            IERC20(token).balanceOf(address(nudgeStreamerV2)) + IERC20(token).balanceOf(m) == before + amount,
+            "story-141: V2 pot seed did not land exactly in the streamer/minter"
+        );
+        require(donorBefore - IERC20(token).balanceOf(deployer) == amount, "story-141: V2 pot seed debit mismatch");
+    }
+
+    /// @dev Terminal story-141 end state, from `_requireStory137EndState`.
+    function _requireStory141EndState(address) internal view {
+        BatchNFTMinterNudgeDiscountLockable m = lockableMinter;
+        require(
+            nftMinterV2.authorizedMinters(address(m)),
+            "RESIDUAL PRIVILEGE SWEEP FAILED: NudgeDiscountLockableBatchMinter lacks NFTMinterV2 mintFor authority"
+        );
+        require(
+            nftMinterV2.authorizedBurners(address(stepLockGate)),
+            "RESIDUAL PRIVILEGE SWEEP FAILED: StepLockGate is not an NFTMinterV2 burner"
+        );
+        require(pauser.isRegistered(address(m)) && m.pauser() == address(pauser), "story-141: lockable not on PauserV2");
+        require(
+            pauser.isRegistered(address(stepLockGate)) && stepLockGate.pauser() == address(pauser),
+            "story-141: gate not on PauserV2"
+        );
+        require(!pauser.isRegistered(address(usdcToWbtcAccumulator)), "story-141: accumulator must not be on PauserV2");
+        require(address(m.lockGate()) == address(stepLockGate) && stepLockGate.enabled(), "story-141: gate wiring");
+        require(m.nudgeStreamer() == address(nudgeStreamerV2), "story-141: lockable streamer is not V2");
+        require(
+            nudgeStreamerV2.minRestart(address(rewardToken)) == StepLockLocalWiring.USDC_MIN_RESTART,
+            "story-141: V2 minRestart(USDC)"
+        );
+        require(usdcToWbtcAccumulator.treasuryRecipient() == address(0), "story-141: treasuryRecipient must be unset");
+        _requireStepLockDonors(address(m), address(nudgeStreamerV2));
+        require(
+            deployments["NudgeDiscountLockableBatchMinter"].addr == address(m)
+                && deployments["StepLockGate"].addr == address(stepLockGate)
+                && deployments["NudgeStreamerV2"].addr == address(nudgeStreamerV2)
+                && deployments["UsdcToWbtcAccumulator"].addr == address(usdcToWbtcAccumulator),
+            "story-141: step-lock set not tracked"
+        );
     }
 
     // =====================================================================

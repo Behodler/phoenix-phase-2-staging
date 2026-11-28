@@ -134,6 +134,34 @@ still lapse.
 - Every burned NFT raises the remaining stakers' APY: fresh mints through mint debt, old staked NFTs by
   leaving the denominator (section 2).
 
+**Amended 2026-11-28 (phStaging2:141): lapse is metered, and direct transfers are swept.** This records
+what nft-staking:038, 040, 041 and 042 built in response to audits run 29 (H-01 `pns29h1` / F-01
+`pns29f1`, mitigation 4), run 30 (M-01 `pns30m1`) and run 32 (M-01 `pns31f2`). Where it conflicts with
+the text above, this paragraph wins.
+
+- **`potSteps` is the metered pot.** Lapse is decided on `min(streamedPotUSDC, pot)`, where
+  `streamedPotUSDC` counts only USDC delivered by `NudgeStreamerV2`'s linear release (fed by its
+  `totalStreamed`). The lockable minter must therefore stream from a `NudgeStreamerV2`, and every donor
+  of the lockable minter deposits through V2.
+- **Direct transfers never advance a lapse.** With a streamer set, batches are also sized from, and paid
+  out of, the metered pot, so a direct USDC transfer never counts toward a batch in the transaction it
+  lands (the "donate and recapture in one transaction" attack of H-01 is closed). In no-streamer mode
+  the raw pot sizes batches but still never advances lapse.
+- **Direct transfers are swept into the stream.** Every `batchMint` and `StepLockGate.lock` first calls
+  the permissionless `sweepUnmetered()`, which pushes unmetered pot of at least 1 USDC raw
+  (`SWEEP_FLOOR_USDC = 1e6`, hardcoded) into the V2 discount-token stream, so it is delivered to the
+  public over the stream window and lapses a lock on schedule instead of freezing under it. Dust below
+  1 USDC stays parked and never funds a batch. `NudgeStreamerV2.minRestart(USDC)` must equal `1e6`, so
+  every swept deposit restarts the window; smaller deposits are credited to the buffer without changing
+  `rewardPerSecond`.
+- **Admission backstop.** `lock()` also refuses a reservation smaller than the minter's
+  `batchPotSteps()` (the batch-sizing figure: metered with a streamer set, raw without), so no lock is
+  born over steps a batch could pay out but the lapse test cannot see.
+- **Mistaken transfers are refunded with `NudgeStreamerV2.rescueFromStream`**, never to the owner. The
+  minter's `rescueERC20` is no longer the lock remedy. A rescue while a lock is live shrinks the buffer
+  the lapse depends on, so `clearLock()` first.
+- The "grace step" and the accepted "holder sniping at lapse" below cover only natural, streamed lapse.
+
 ### 3.2 Lockable minter (copy of `BatchNFTMinterNudgeDiscount`)
 
 This is a hand-maintained copy, following the repo's pattern for successors. Its deltas are:
@@ -278,6 +306,14 @@ DeployMocks and DeployMocksSepolia get the same gate and the USDC index 5, so th
 | Holder sniping at lapse | Accepted; bots police it |
 | Time-based backstop | None; owner `clearLock` for emergencies |
 | `maxReservedSteps` | Owner-settable, for experimentation |
+
+**Amended 2026-11-28 (phStaging2:141, audits `pns29h1` / `pns30m1` / `pns31f2`).** "Lapse" in the table
+below means the **metered** pot reaching `reserved + 1` whole steps (section 3.1 amendment). Direct
+transfers fund batches only after the sweep has streamed them back in, and "holder sniping accepted"
+applies only to natural streamed lapse. The open parameters below were adopted at their
+recommendations as D1 (phStaging2:141): gap rule on (hardcoded), `maxReservedSteps` 10,
+`maxPriceSpreadBps` 10, accepted indices 1/2/3, `treasuryRecipient` unset at deploy. The deploy-time
+`NudgeStreamerV2.minRestart(USDC)` is `1e6`, equal to the minter's hardcoded `SWEEP_FLOOR_USDC`.
 
 **Still open.** Under Configuration Safety, none of these may default silently:
 
