@@ -580,7 +580,9 @@ abstract contract NudgeDiscountMainnetBase is Script, StdCheats, PauserV2Registr
     OwnerBalances internal ownerBefore;
 
     /// @notice USDC, phUSD, Kendu (the three nudge tokens), USDS, sUSDS (the buy route) and EYE (the pause burn).
-    function _watchedErc20s() internal view returns (address[] memory t) {
+    /// @dev `virtual` (story 142) only so the step-lock cutover can append WBTC; the nudge-discount scripts do not
+    ///      override it, so their watched set is unchanged.
+    function _watchedErc20s() internal view virtual returns (address[] memory t) {
         string memory book = _book();
         string[6] memory keys = ["USDC", "PhUSD", "Kendu", "USDS", "SUSDS", "EYE"];
         t = new address[](keys.length);

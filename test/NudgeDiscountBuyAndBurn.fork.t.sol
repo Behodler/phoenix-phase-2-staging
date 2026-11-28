@@ -164,9 +164,10 @@ contract NudgeDiscountBuyAndBurnForkTest is Test {
         if (!forked) vm.skip(true);
         BuyAndBurnHarness h = new BuyAndBurnHarness(address(0), true); // production resolver: the real book
         h.setInputs(1, 1);
+        // Story 142: the production resolver first requires an explicit BUY_AND_BURN_MINTER (the harness pins it unset).
         vm.expectRevert(
             bytes(
-                "preflight: mainnet-addresses.ts NudgeDiscountBatchMinter is the zero placeholder - run the cutover (nudge-discount:broadcast) first"
+                "input: BUY_AND_BURN_MINTER must be 'old' (book NudgeDiscountBatchMinter) or 'lockable' (book NudgeDiscountLockableBatchMinter) - no default"
             )
         );
         h.run();

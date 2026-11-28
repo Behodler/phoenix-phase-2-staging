@@ -198,10 +198,18 @@ test('confirm: exit 5 when RPC_MAINNET is unset and no stub is given', () => {
 // ------------------------------------------------------------------ quote helper (no RPC paths)
 
 test('quote: refuses the zero book entry before touching the RPC, printing nothing on STDOUT', () => {
-    const r = node(QUOTE, ['all', '50']); // real book: still the zero placeholder; RPC env removed
+    // Story 142: the target is explicit. `lockable` is still the zero placeholder in the real book (RPC env removed).
+    const r = node(QUOTE, ['all', '50'], { BUY_AND_BURN_MINTER: 'lockable' });
     assert.notEqual(r.status, 0);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /zero placeholder/);
+});
+
+test('quote: BUY_AND_BURN_MINTER unset refuses (story 142: no default target)', () => {
+    const r = node(QUOTE, ['all', '50']);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /BUY_AND_BURN_MINTER must be 'old'/);
 });
 
 test('quote: tolerance must be an integer 1..100; amount must be an integer or "all"', () => {
@@ -219,7 +227,7 @@ test('quote: a non-zero book entry with no RPC configured fails closed', () => {
         book,
         fs.readFileSync(book, 'utf8').replace(/(\n {2}NudgeDiscountBatchMinter: )"0x0{40}"/, `$1"${NEW}"`)
     );
-    const r = node(QUOTE, ['all', '50', '--address-book', book]);
+    const r = node(QUOTE, ['all', '50', '--address-book', book], { BUY_AND_BURN_MINTER: 'old' });
     assert.notEqual(r.status, 0);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /RPC_MAINNET/);
