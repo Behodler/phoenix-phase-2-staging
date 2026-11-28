@@ -5,6 +5,53 @@ All notable changes to the @behodler/phase2-wagmi-hooks package will be document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-11-28
+
+Story-141 (step-lock). Adds the ABIs of `BatchNFTMinterNudgeDiscountLockable`, `StepLockGate` and
+`NudgeStreamerV2` (nft-staking:036-042) and `UsdcToWbtcAccumulator` (yield-claim-nft:054), which
+phase-2-staging now pins (`lib/nft-staking` `d7eb782` -> `cfafe82`, `lib/yield-claim-nft` `c5ad56d` ->
+`aadeaea`) and DeployMocks deploys in Phase 11.21. Strictly additive: no existing export changes or
+disappears. **Not published — the human publishes.**
+
+### Added
+- `batchNftMinterNudgeDiscountLockableAbi` — the lockable successor to the nudge-discount minter. Same
+  surface as `batchNftMinterNudgeDiscountAbi`, plus:
+  - `lockGate()`, `setLockGate(gate)`;
+  - `previewBatchFor(caller)` returns the `previewBatch` fields capped by the caller's lock, plus
+    `lockedOut` (true when `batchMint` from `caller` would revert at the gate). A holder must call
+    `batchMint` directly (the holder is `msg.sender`);
+  - `potSteps()` — uncapped whole METERED steps (lapse figure); `batchPotSteps()` — the batch-sizing
+    figure (nft-staking:042 rename of 041's `rawPotSteps`; equals `potSteps()` with a streamer set);
+  - `sweepUnmetered()` (permissionless) and `SWEEP_FLOOR_USDC()` (`1e6`): unmetered pot of at least
+    1 USDC is pushed into the NudgeStreamerV2 stream; dust below it is never batchable;
+  - `streamedPotUSDC()`, `availablePotUSDC()`.
+- `stepLockGateAbi`
+  - `lock(index, steps)` burns `steps` NFTs of an accepted index (1/2/3) from `msg.sender`;
+  - `lockInfo()` returns `(holder, reserved, live)`; `previewCap(caller, potSteps)`;
+    `publicBatchRequired()`, `enabled()`, `acceptedIndex(i)`, `acceptedIndices()`,
+    `maxReservedSteps()`, `maxPriceSpreadBps()`, `NFTS_PER_STEP()`;
+  - errors `StepLock__Locked(holder, reserved)`, `StepLock__PublicBatchRequired()`,
+    `StepLock__WouldBeLapsed(potSteps, reserved)`, `StepLock__NotEnabled()`, and the rest;
+  - owner `enable()` / `disable()` / `clearLock()` and setters; `pause()` / `unpause()` via PauserV2.
+- `nudgeStreamerV2Abi` — the metered streamer: `streams(minter, token)`, `pendingStream`,
+  `totalStreamed(minter, token)`, `collectNudge`, `minRestart(token)` / `setMinRestart`,
+  `hasStream(token)`, owner `rescueFromStream(minter, token, to, amount)` and `rescueERC20` (never to
+  the owner).
+- `usdcToWbtcAccumulatorAbi` — the index-5 dispatcher: `primeToken()` (USDC), `targetToken()` (WBTC),
+  authorised `buy(usdcIn, minWbtcOut, deadline)`, `treasuryRecipient()` (unset at deploy),
+  `rescueERC20(token, amount)` (to `treasuryRecipient` only), `router()`, `poolFee()`. Index 5 now
+  mints with **USDC** approvals at the equalised protocol-NFT price (growth 2 bp).
+
+### Address keys (phStaging2 `ContractAddresses`, not part of this package)
+- `NudgeDiscountLockableBatchMinter`, `StepLockGate`, `NudgeStreamerV2`, `UsdcToWbtcAccumulator` —
+  anvil addresses; zero placeholders on Sepolia and mainnet until those deploys.
+- `NudgeDiscountBatchMinter` still resolves to the OLD minter, frozen on anvil (off PauserV2, paused).
+- `GatherWBTC` kept: the retired index-5 dispatcher, address unchanged.
+
+### Not published
+Regenerated, version-bumped and logged here only. `update:hooks` / `publish:hooks` were not run;
+publishing is the human's step.
+
 ## [0.26.0] - 2026-11-21
 
 Story-138 (antimatter-boost). Adds the ABI of `AntimatterBooster` (antimatter:005), which

@@ -70,6 +70,9 @@ export default defineConfig({
         // the UI must gate on a non-zero address. Drop it once the remaining BPT has migrated.
         'BalancerLPMigrator.sol/BalancerLPMigrator.json',
         'GatherV2.sol/GatherV2.json',
+        // Story 141 (step-lock, yield-claim-nft:054): the USDC index-5 dispatcher that replaces GatherWBTC
+        // (key `UsdcToWbtcAccumulator`). Keeps the USDC; an authorised buyer later swaps it for WBTC.
+        'UsdcToWbtcAccumulator.sol/UsdcToWbtcAccumulator.json',
         'MultiPooler.sol/MultiPooler.json',
 
         // Dispatchers (yield-claim-nft story-040/043)
@@ -97,6 +100,13 @@ export default defineConfig({
         'BatchNFTMinterMultiToken.sol/BatchNFTMinterMultiToken.json',
         'BatchNFTMinterNudgeDiscount.sol/BatchNFTMinterNudgeDiscount.json',
         'NudgeStreamer.sol/NudgeStreamer.json',
+        // Story 141 (step-lock, nft-staking:036-042): the lockable successor minter (key
+        // `NudgeDiscountLockableBatchMinter`), its StepLockGate (key `StepLockGate`) and the metered
+        // NudgeStreamerV2 it streams from (key `NudgeStreamerV2`). `NudgeDiscountBatchMinter` stays the
+        // old, frozen minter.
+        'BatchNFTMinterNudgeDiscountLockable.sol/BatchNFTMinterNudgeDiscountLockable.json',
+        'StepLockGate.sol/StepLockGate.json',
+        'NudgeStreamerV2.sol/NudgeStreamerV2.json',
 
         // Stable Staker (yield farm for stablecoin staking) and the Antimatter reward token
         // it pays instead of phUSD.
