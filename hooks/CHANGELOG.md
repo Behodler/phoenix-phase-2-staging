@@ -5,6 +5,58 @@ All notable changes to the @behodler/phase2-wagmi-hooks package will be document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-12-01
+
+Story-146 (step-lock escrow). `stepLockGateAbi` regenerated from the escrow `StepLockGate`
+(nft-staking:043, with 044's `clearLock` fix), which phase-2-staging now pins (`lib/nft-staking`
+`cfafe82` -> `54a5c41`). **Breaking for `stepLockGateAbi` only**: `lock(index, steps)` is gone. No other
+export changes. **Not published — the human publishes.**
+
+### How to lock now
+- A lock is an ERC1155 transfer to the gate, made on NFTMinterV2 (the protocol ERC1155, the gate's
+  `nftToken()`): `safeBatchTransferFrom(holder, gate, ids, amounts, "")` (or `safeTransferFrom` for a
+  single id), any mix of accepted indices 1/2/3. **`operator == from`**: the holder must send their own
+  NFTs; an approved operator's transfer reverts `StepLock__OperatorNotHolder`. No approval to the gate
+  is needed.
+- `reserved = Σ amounts`. A NEW lock burns one NFT of `ids[0]` at once; the rest is held in escrow. An
+  extension by the live holder escrows everything and burns nothing. Admission errors are unchanged
+  (`StepLock__Locked`, `StepLock__PublicBatchRequired`, `StepLock__WouldBeLapsed`, ...) and bubble up
+  through the ERC1155 transfer.
+
+### How to collect a refund
+- When the holder's `batchMint` delivers `k` free NFTs, `k` NFTs are burned in total (the compulsory one
+  plus `k - 1` from escrow, ascending index); the rest is owed. Read `owed(holder, id)` and collect with
+  **`withdraw(ids)`** (pull only; reverts `StepLock__NothingOwed` when nothing is owed for any id).
+- `clearLock()` (owner) on a LIVE lock also makes the whole escrow owed to the holder.
+
+### Lapse forfeits
+- A public batch that ends a LAPSED lock burns the whole escrow; nothing is owed back. `clearLock()` on a
+  lapsed lock forfeits the same way (nft-staking:044).
+
+### Changed (`stepLockGateAbi`)
+- Removed `lock(index, steps)`.
+- Constructor gains `nftToken_` (`IERC1155`); new view `nftToken()`.
+- Added `onERC1155Received` / `onERC1155BatchReceived` (the lock hooks), `supportsInterface`.
+- Added `settle()` (permissionless, idempotent: burns anything still pending) and `withdraw(ids)`.
+- Added escrow views: `escrow()` -> `(ids, amounts)`, `escrowOf(id)`, `owed(holder, id)`, `totalOwed(id)`,
+  `pendingBurn(id)`, `pendingBurnIndices()`, `accounting(id)` -> `(balance, accounted)` (must be equal).
+- Added owner `rescueERC20(token, to, amount)` (stray ERC20s only, never to `owner()`; there is no NFT
+  rescue).
+- Events: `Locked` / `LockExtended` now carry `(holder, ids, amounts, reserved, potSteps)`; `LockClaimed`
+  carries `k` and `refunded`; `LockLapsed` gains `forfeited` (`holder, reserved, potSteps, forfeited`);
+  `LockCleared` gains `refunded` (`holder, reserved, refunded`; 0 when a lapsed lock is cleared, after a
+  `LockLapsed`). New: `Settled(id, amount)`, `BurnDeferred(id, amount)`,
+  `Withdrawn(holder, ids, amounts)`, `ERC20Rescued(token, to, amount)`.
+- New errors include `StepLock__WrongToken`, `StepLock__MintRejected`, `StepLock__OperatorNotHolder`,
+  `StepLock__NothingOwed`, `StepLock__RecipientIsOwner`.
+
+### Address keys (phStaging2 `ContractAddresses`, not part of this package)
+- No key changes. `StepLockGate` keeps its key; the anvil address is unchanged (same deploy nonce).
+
+### Not published
+Regenerated, version-bumped and logged here only. `update:hooks` / `publish:hooks` were not run;
+publishing is the human's step.
+
 ## [0.27.0] - 2026-11-28
 
 Story-141 (step-lock). Adds the ABIs of `BatchNFTMinterNudgeDiscountLockable`, `StepLockGate` and
