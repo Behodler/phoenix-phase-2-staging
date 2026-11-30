@@ -6,6 +6,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {NFTMinterV2} from "@yield-claim-nft/NFTMinterV2.sol";
 import {ITokenMinterV2} from "@yield-claim-nft/interfaces/ITokenMinterV2.sol";
 import {INFTMinterV2} from "@yield-claim-nft/interfaces/INFTMinterV2.sol";
+import {IERC1155} from "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 import {ATokenDispatcherV2} from "@yield-claim-nft/dispatchers/ATokenDispatcherV2.sol";
 import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
 import {PauserV2} from "@pauser/PauserV2.sol";
@@ -35,8 +36,9 @@ import {IMintDebtRatio} from "nft-staking/interfaces/IMintDebtRatio.sol";
 ///              The old minter keeps its `NudgeDiscountBatchMinter` address key and its mintFor right
 ///              (mainnet step 11 retires it only once its reserve is drained; out of scope here).
 ///           3. `deployGate`: `StepLockGate` (accepted 1/2/3, maxReservedSteps 10, maxPriceSpreadBps 10,
-///              enabled false), PauserV2 (setPauser THEN register), `lockable.setLockGate(gate)`,
-///              `NFTMinterV2.setAuthorizedBurner(gate, true)`.
+///              enabled false; story 146: escrow gate, `nftToken_` = NFTMinterV2, which IS the ERC1155),
+///              PauserV2 (setPauser THEN register), `lockable.setLockGate(gate)`,
+///              `NFTMinterV2.setAuthorizedBurner(gate, true)` (the escrow gate burns from its own balance).
 ///           4. (in the script) every donor is repointed to the lockable minter AND to V2.
 ///           5. `convertIndex5`: plan §4.8 order: disable 5 -> deploy accumulator -> `setMinter` ->
 ///              copy metadata -> deployer as buyer, `treasuryRecipient` left unset -> `replaceDispatcher`
@@ -198,14 +200,22 @@ library StepLockLocalWiring {
         internal
         returns (StepLockGate gate)
     {
+        // Story 146 (nft-staking:043 escrow gate): `nftToken_` is the ERC1155 a lock is transferred on. It
+        // is sourced from the SAME NFTMinterV2 the gate burns through, because NFTMinterV2 IS the protocol
+        // ERC1155 (on the Anvil and Sepolia mock stacks exactly as on mainnet). A wrong token would let
+        // nobody lock, and the receive hook trusts only `msg.sender == nftToken`, so it is read back below.
         gate = new StepLockGate(
             owner,
             IStepLockMinter(address(m)),
             INFTMinterV2(address(nftMinter)),
+            IERC1155(address(nftMinter)),
             acceptedIndices(),
             MAX_RESERVED_STEPS,
             MAX_PRICE_SPREAD_BPS
         );
+        require(address(gate.nftToken()) == address(nftMinter), "story-146: gate nftToken != NFTMinterV2");
+        require(address(gate.nftMinter()) == address(nftMinter), "story-146: gate nftMinter != NFTMinterV2");
+        require(address(gate.minter()) == address(m), "story-146: gate minter != lockable");
         require(!gate.enabled(), "story-141: gate must deploy disabled");
         require(
             gate.acceptedIndex(1) && gate.acceptedIndex(2) && gate.acceptedIndex(3) && !gate.acceptedIndex(WBTC_INDEX)
@@ -224,6 +234,22 @@ library StepLockLocalWiring {
 
         nftMinter.setAuthorizedBurner(address(gate), true);
         require(nftMinter.authorizedBurners(address(gate)), "story-141: gate is not an NFTMinterV2 burner");
+    }
+
+    /// @notice Story 146 end state: the escrow gate holds nothing it has not accounted for, and (straight
+    ///         after a deploy) holds nothing at all. For every accepted index and the never-accepted 4/5,
+    ///         `accounting(id)` must read `(0, 0)`, no lock is recorded and nothing is pending a burn.
+    function requireEmptyBalancedGate(StepLockGate gate) internal view {
+        uint256[5] memory ids = [uint256(1), 2, 3, STEP_INDEX, WBTC_INDEX];
+        for (uint256 i; i < ids.length; ++i) {
+            (uint256 balance, uint256 accounted) = gate.accounting(ids[i]);
+            require(balance == 0 && accounted == 0, "story-146: gate accounting not (0,0) after deploy");
+        }
+        (address holder, uint256 reserved,) = gate.lockInfo();
+        require(holder == address(0) && reserved == 0, "story-146: gate must deploy with no lock recorded");
+        require(gate.pendingBurnIndices().length == 0, "story-146: gate must deploy with nothing pending");
+        (uint256[] memory escrowIds,) = gate.escrow();
+        require(escrowIds.length == 0, "story-146: gate must deploy with an empty escrow");
     }
 
     // ---------------------------------------------------------------- 5. index 5 -> USDC

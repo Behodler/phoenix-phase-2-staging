@@ -2081,6 +2081,13 @@ contract DeployMocks is Script {
             "RESIDUAL PRIVILEGE SWEEP FAILED: StepLockGate is not an NFTMinterV2 burner"
         );
         require(stepLockGate.enabled(), "RESIDUAL PRIVILEGE SWEEP FAILED: StepLockGate must end enabled");
+        // Story 146 (escrow gate, nft-staking:043): the lock token is NFTMinterV2 (the protocol ERC1155) and
+        // the gate ends the run holding nothing, every id balanced at (0, 0).
+        require(
+            address(stepLockGate.nftToken()) == address(nftMinterV2),
+            "RESIDUAL PRIVILEGE SWEEP FAILED: StepLockGate nftToken is not NFTMinterV2"
+        );
+        StepLockLocalWiring.requireEmptyBalancedGate(stepLockGate);
         console.log(
             "  NFTMinterV2 mintFor ACL asserted: NudgeDiscountBatchMinter + NudgeDiscountLockableBatchMinter IN, multi-token minter + deployer OUT"
         );
@@ -2419,6 +2426,7 @@ contract DeployMocks is Script {
     ///        2. the old nudge-discount minter frozen (PauserV2.unregister -> setPauser(deployer) -> pause),
     ///           kept under its `NudgeDiscountBatchMinter` key;
     ///        3. `StepLockGate` (1/2/3, 10 steps, 10 bps, disabled), on PauserV2, `setLockGate`, burner;
+    ///           story 146: the escrow gate, `nftToken_` = NFTMinterV2 (the ERC1155 a lock is sent on);
     ///        4. every donor repointed to the lockable minter AND to V2 (the old streamer stays for the
     ///           other minters);
     ///        5. index 5 converted to `UsdcToWbtcAccumulator` (plan §4.8 order, not on PauserV2, D4);
