@@ -7,6 +7,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ITokenMinterV2} from "@yield-claim-nft/interfaces/ITokenMinterV2.sol";
 import {INFTMinterV2} from "@yield-claim-nft/interfaces/INFTMinterV2.sol";
+import {IERC1155} from "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
 import {ATokenDispatcherV2} from "@yield-claim-nft/dispatchers/ATokenDispatcherV2.sol";
 import {BatchNFTMinterNudgeDiscount} from "nft-staking/BatchNFTMinterNudgeDiscount.sol";
@@ -607,6 +608,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
                 OWNER,
                 IStepLockMinter(address(minter)),
                 INFTMinterV2(NFT_MINTER),
+                IERC1155(NFT_MINTER), // story-146 minimal compile fix (nft-staking:043 escrow ctor); 147 owns the rework
                 _acceptedIndices(),
                 MAX_RESERVED_STEPS,
                 MAX_PRICE_SPREAD_BPS
@@ -1142,7 +1144,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _smokeDrainPot(stranger); // the mint's Uniboost donation streams into the pot
         uint256 bal = _nft().balanceOf(holder, 1);
         vm.prank(holder);
-        gate.lock(1, 1);
+        _nft().safeTransferFrom(holder, address(gate), 1, 1, ""); // story-146 minimal compile fix: escrow lock; 147 reworks
+
         require(_nft().balanceOf(holder, 1) == bal - 1, "smoke: lock did not burn 1 NFT from msg.sender");
         (address h, uint256 reserved, bool live) = gate.lockInfo();
         require(h == holder && reserved == 1 && live, "smoke: lock not live for the holder");
@@ -1222,7 +1225,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
 
         // Lock admission against the swept pot: still nothing metered -> a fresh lock is admitted.
         vm.prank(locker);
-        gate.lock(2, 2);
+        _nft().safeTransferFrom(locker, address(gate), 2, 2, ""); // story-146 minimal compile fix: escrow lock; 147 reworks
+
         (address h, uint256 r, bool live) = gate.lockInfo();
         require(h == locker && r == 2 && live, "smoke: lock not admitted against the swept pot");
         // The swept transfer meters in on schedule (2 steps: still live, lapse needs 3); the holder claims it.
