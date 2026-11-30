@@ -30,25 +30,37 @@ contract StepLockDirectTransferBatcher {
 }
 
 /// @title  AcceptStepLockLocal
-/// @notice Story 141. Anvil acceptance for DeployMocks Phase 11.21 (step lock), run against a live anvil
-///         after `npm run dev` (`npm run step-lock:acceptance-local`). SIMULATION ONLY - never pass
-///         --broadcast: forge forks the anvil state, so the chain is left exactly as DeployMocks left it,
-///         and `vm.warp` / `vm.prank` act on the fork only. Nothing is sent to any owner EOA: the actors
-///         are throwaway keys derived below; the deployer is only pranked as the NFT minter's owner.
+/// @notice Story 141, rewritten for the ESCROW gate by story 146 (nft-staking:043/044). Anvil acceptance for
+///         DeployMocks Phase 11.21 (step lock), run against a live anvil after `npm run dev`
+///         (`npm run step-lock:acceptance-local`). SIMULATION ONLY - never pass --broadcast: forge forks the
+///         anvil state, so the chain is left exactly as DeployMocks left it, and `vm.warp` / `vm.prank` act
+///         on the fork only. Nothing is sent to any owner EOA: the actors are throwaway keys derived below;
+///         the deployer is never an actor.
+///
+///         A lock is an ERC1155 transfer of protocol NFTs to the gate
+///         (`nft.safeBatchTransferFrom(holder, gate, ids, amounts, "")`, `operator == from`); a NEW lock burns
+///         one NFT of `ids[0]` at once and escrows the rest. Every step asserts the locker's, the bystander's
+///         and the gate's balance of every protocol id, and that `gate.accounting(id)` balances
+///         (`balanceOf(gate, id) == escrow + pendingBurn + totalOwed`).
 ///
 ///         The pot is filled ONLY through `NudgeStreamerV2.collectNudge` plus a warp past the stream
 ///         window, because with a streamer set the lockable minter sizes batches from the METERED pot
-///         (nft-staking:042). Scenario (numbered as in the story):
-///           1. the holder mints two index-1 NFTs and `lock(1, 2)`: both burned from msg.sender, lock live;
-///           2. pot at 2 whole steps (`< reserved + 1`): a non-holder `batchMint` reverts
-///              `StepLock__Locked(holder, 2)`; so does a same-transaction direct USDC transfer + batchMint
-///              (the transfer never adds to the metered pot);
-///           3. the holder's batch is capped at `reserved`, the leftover pot is NOT boost overflow, the lock
-///              ends and `publicBatchRequired` is set;
-///           4. a new `lock` reverts `StepLock__PublicBatchRequired` until a public batch runs; then it succeeds;
-///           5. lapse: a separate-transaction direct transfer (>= 1 USDC) is swept into V2 (buffer grows,
-///              raw pot == metered), and the 1-step lock lapses on schedule once the swept USDC meters in;
-///              a public batch then mints the whole pot (`reserved + 1` free);
+///         (nft-staking:042). Scenario:
+///           1. NEW lock of mixed ids [1, 3] x [2, 1] (reserved 3): one index-1 NFT burned at once, one
+///              index-1 and one index-3 escrowed;
+///           2. pot at 2 whole steps (< reserved): a non-holder `batchMint` reverts `StepLock__Locked`; so does
+///              a same-transaction direct USDC transfer + batchMint; a non-holder TRANSFER to the gate reverts
+///              `StepLock__Locked` and the NFT stays with the sender;
+///           3. early claim: the holder's batch delivers `free` = 2 (< reserved); exactly `free` NFTs are
+///              burned in total (the compulsory one plus one from escrow, ascending index: id 1), the
+///              remainder (id 3) shows in `owed`, and `withdraw(ids)` returns it; a second withdraw reverts
+///              `StepLock__NothingOwed`; the lock ends and `publicBatchRequired` is set;
+///           4. gap rule: a new lock transfer reverts `StepLock__PublicBatchRequired` (NFTs stay with the
+///              sender) until a public batch runs; then the bystander locks [2] x [2] (one burned, one escrowed);
+///           5. lapse: a separate-transaction direct transfer (>= 1 USDC) is swept into V2, the lock lapses on
+///              schedule once the swept USDC meters in to `reserved + 1` steps, and the public batch forfeits
+///              the WHOLE escrow, burned in that same transaction (nothing owed, nothing pending);
+///           5a. `settle()` with nothing pending is a no-op (no event, no balance change);
 ///           5b. dust below `SWEEP_FLOOR_USDC` stays unswept (`availablePotUSDC` shows it, raw - metered
 ///              < 1e6), a sub-`minRestart` `collectNudge` credits the buffer without changing
 ///              `rewardPerSecond`, and `previewBatch` equals the batch outcome after a direct transfer;
@@ -77,9 +89,10 @@ contract AcceptStepLockLocal is Script {
 
         _step1Lock();
         _step2NonHolderLocked();
-        _step3HolderCappedBatch();
+        _step3EarlyClaimAndWithdraw();
         _step4GapRule();
         _step5SweepAndLapse();
+        _step5aSettleNoOp();
         _step5bDustRestartPreview();
         _step6Index5();
         console.log("ACCEPTANCE PASSED");
@@ -196,100 +209,235 @@ contract AcceptStepLockLocal is Script {
 
     // ------------------------------------------------------------------ scenario
 
+    // ------------------------------------------------------------------ escrow bookkeeping
+
+    /// @dev Balances of the protocol lock ids 1-3 for the locker, the bystander and the gate.
+    struct Snap {
+        uint256[4] holder;
+        uint256[4] stranger;
+        uint256[4] gate;
+        uint256[4] supply;
+    }
+
+    function _snap() internal view returns (Snap memory x) {
+        for (uint256 id = 1; id <= 3; ++id) {
+            x.holder[id] = nft.balanceOf(holder, id);
+            x.stranger[id] = nft.balanceOf(stranger, id);
+            x.gate[id] = nft.balanceOf(address(gate), id);
+            x.supply[id] = nft.totalSupply(id);
+        }
+    }
+
+    /// @dev `balanceOf(gate, id) == escrow + pendingBurn + totalOwed` for every protocol id (and 4/5, which the
+    ///      gate must never hold).
+    function _requireBalanced(string memory step) internal view {
+        for (uint256 id = 1; id <= WBTC_INDEX; ++id) {
+            (uint256 bal, uint256 acct) = gate.accounting(id);
+            require(bal == acct, string.concat(step, ": gate accounting unbalanced"));
+            require(bal == gate.escrowOf(id) + gate.pendingBurn(id) + gate.totalOwed(id), step);
+        }
+    }
+
+    function _requireNothingPending(string memory step) internal view {
+        require(gate.pendingBurnIndices().length == 0, string.concat(step, ": burns left pending"));
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(gate.pendingBurn(id) == 0, string.concat(step, ": pendingBurn non-zero"));
+        }
+    }
+
+    function _one(uint256 v) internal pure returns (uint256[] memory a) {
+        a = new uint256[](1);
+        a[0] = v;
+    }
+
+    function _two(uint256 x, uint256 y) internal pure returns (uint256[] memory a) {
+        a = new uint256[](2);
+        a[0] = x;
+        a[1] = y;
+    }
+
+    /// @dev A lock transfer by `who` (operator == from) that must revert with `want`.
+    function _lockReverts(address who, uint256[] memory ids, uint256[] memory amounts, bytes memory want)
+        internal
+        returns (bool)
+    {
+        vm.prank(who);
+        (bool ok, bytes memory ret) = address(nft).call(
+            abi.encodeCall(IERC1155.safeBatchTransferFrom, (who, address(gate), ids, amounts, bytes("")))
+        );
+        return !ok && keccak256(ret) == keccak256(want);
+    }
+
+    // ------------------------------------------------------------------ scenario
+
     function _step1Lock() internal {
+        // Everyone's protocol NFTs up front: the mints' Uniboost donations stream into the pot, drained below.
         _mintProtocolNFTs(holder, 1, 2);
-        _drain(); // the mints' Uniboost donations stream into the pot; clear it before locking
-        uint256 balBefore = IERC1155(address(nft)).balanceOf(holder, 1);
-        require(balBefore >= 2, "holder lacks index-1 NFTs");
+        _mintProtocolNFTs(holder, 3, 1);
+        _mintProtocolNFTs(stranger, 3, 1); // for the non-holder transfer of step 2
+        _mintProtocolNFTs(stranger, 2, 2); // the bystander's own lock in step 4
+        _drain();
+        Snap memory b = _snap();
+        require(b.holder[1] >= 2 && b.holder[3] >= 1, "holder lacks the NFTs to lock");
+        require(b.gate[1] == 0 && b.gate[2] == 0 && b.gate[3] == 0, "gate must start empty");
+
         vm.prank(holder);
-        gate.lock(1, 2);
-        require(IERC1155(address(nft)).balanceOf(holder, 1) == balBefore - 2, "lock must burn 2 NFTs from msg.sender");
+        nft.safeBatchTransferFrom(holder, address(gate), _two(1, 3), _two(2, 1), "");
+
+        Snap memory a = _snap();
+        require(a.holder[1] == b.holder[1] - 2 && a.holder[3] == b.holder[3] - 1, "locker must send [2, 1]");
+        require(a.holder[2] == b.holder[2], "locker id 2 untouched");
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(a.stranger[id] == b.stranger[id], "bystander balances untouched by the lock");
+        }
+        require(a.supply[1] == b.supply[1] - 1, "a new lock burns exactly one NFT of ids[0] (id 1)");
+        require(a.supply[3] == b.supply[3] && a.supply[2] == b.supply[2], "no other id burned");
+        require(a.gate[1] == 1 && a.gate[3] == 1 && a.gate[2] == 0, "gate escrows the rest: 1 x id1, 1 x id3");
+        require(gate.escrowOf(1) == 1 && gate.escrowOf(3) == 1, "escrow view");
         (address h, uint256 reserved, bool live) = gate.lockInfo();
-        require(h == holder && reserved == 2 && live, "lock not recorded live for the holder");
-        console.log("1. lock(1, 2): 2 index-1 NFTs burned from msg.sender, lock live");
+        require(h == holder && reserved == 3 && live, "lock not recorded live for the holder with reserved 3");
+        _requireBalanced("1");
+        console.log("1. lock [1,3] x [2,1]: reserved 3, one id-1 burned at once, id-1 + id-3 escrowed");
     }
 
     function _step2NonHolderLocked() internal {
-        _fundSteps(2); // potSteps == reserved: still live (lapse needs reserved + 1)
+        _fundSteps(2); // potSteps 2 < reserved 3: live, and the holder will claim early
         (,, bool live) = gate.lockInfo();
-        require(live, "lock must stay live at potSteps == reserved");
+        require(live, "lock must stay live below reserved + 1");
 
         (uint256 freeS,,,,,,, bool lockedOut) = m.previewBatchFor(stranger);
         require(lockedOut && freeS == 0, "previewBatchFor(stranger) must report lockedOut");
         (, uint256 totalH,,,,,,) = m.previewBatchFor(holder);
         (address[] memory tokens, uint256[] memory mins) = _zeroMins();
-        bytes memory want = abi.encodeWithSelector(StepLockGate.StepLock__Locked.selector, holder, uint256(2));
+        bytes memory want = abi.encodeWithSelector(StepLockGate.StepLock__Locked.selector, holder, uint256(3));
 
         usds.mint(stranger, 1_000e18);
         vm.startPrank(stranger);
         usds.approve(address(m), 1_000e18);
         (bool ok, bytes memory ret) =
             address(m).call(abi.encodeCall(m.batchMint, (totalH, uint8(0), stranger, uint256(1_000e18), tokens, mins)));
+        usds.approve(address(m), 0);
         vm.stopPrank();
         require(
-            !ok && keccak256(ret) == keccak256(want), "non-holder batchMint must revert StepLock__Locked(holder, 2)"
+            !ok && keccak256(ret) == keccak256(want), "non-holder batchMint must revert StepLock__Locked(holder, 3)"
         );
 
         // Same transaction: a direct USDC transfer of 3 whole steps, then batchMint. The transfer is
         // swept into the stream at entry and never counts toward the metered pot, so the lock holds.
-        StepLockDirectTransferBatcher b = new StepLockDirectTransferBatcher();
+        StepLockDirectTransferBatcher bt = new StepLockDirectTransferBatcher();
         uint256 amount = 3 * _stepUSDC();
-        usdc.mint(address(b), amount);
-        (ok, ret) = address(b)
-            .call(abi.encodeCall(b.transferAndBatch, (m, IERC20(address(usdc)), amount, totalH, tokens, mins)));
+        usdc.mint(address(bt), amount);
+        (ok, ret) = address(bt)
+            .call(abi.encodeCall(bt.transferAndBatch, (m, IERC20(address(usdc)), amount, totalH, tokens, mins)));
         require(!ok && keccak256(ret) == keccak256(want), "same-tx transfer + batchMint must revert StepLock__Locked");
-        console.log(
-            "2. non-holder batchMint reverts StepLock__Locked(holder, 2); same-tx transfer case: StepLock__Locked"
+
+        // A non-holder lock transfer during the live lock reverts; the NFT stays with the sender.
+        Snap memory b = _snap();
+        vm.prank(stranger);
+        (ok, ret) = address(nft).call(
+            abi.encodeCall(IERC1155.safeTransferFrom, (stranger, address(gate), uint256(3), uint256(1), bytes("")))
         );
+        require(!ok && keccak256(ret) == keccak256(want), "non-holder transfer must revert StepLock__Locked");
+        Snap memory a = _snap();
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(a.stranger[id] == b.stranger[id], "the non-holder keeps its NFTs");
+            require(a.holder[id] == b.holder[id] && a.gate[id] == b.gate[id], "nothing moved on a rejected lock");
+        }
+        _requireBalanced("2");
+        console.log("2. non-holder batchMint, same-tx transfer + batchMint and non-holder lock transfer all revert");
     }
 
-    function _step3HolderCappedBatch() internal {
+    function _step3EarlyClaimAndWithdraw() internal {
         (uint256 free, uint256 total,,,,,, bool lockedOut) = m.previewBatchFor(holder);
-        require(!lockedOut && free == 2, "holder preview must be capped at reserved (2)");
+        require(!lockedOut && free == 2, "holder preview: free = min(pot 2, reserved 3) = 2");
         (uint256 overflowFree,,,) = m.previewBoost();
         require(overflowFree == 0, "the lock cap must never feed overflow");
         uint256 potBefore = _rawPotUSDC();
         uint256 reserveBefore = m.pendingBuyUSDC();
+        Snap memory b = _snap();
 
         uint256 got = _batch(holder, total);
-        require(got == 2, "holder batch must mint exactly reserved free NFTs");
+        require(got == 2, "holder batch must mint free == 2");
         uint256 reservedUSDC = m.pendingBuyUSDC() - reserveBefore;
-        require(reservedUSDC < potBefore, "a capped batch must not reserve the whole pot");
+        require(reservedUSDC < potBefore, "the batch must not reserve the whole pot");
         require(m.availablePotUSDC() > 0, "leftover pot must stay for the next batch");
+
+        Snap memory a = _snap();
+        // k == free == 2 burned in total: the compulsory id-1 at lock time plus k - 1 = 1 from escrow, in
+        // ascending index order, so escrowed id 1 is burned now and id 3 is owed back.
+        uint256 burnedAtLock = 1;
+        uint256 burnedAtClaim = (b.supply[1] - a.supply[1]) + (b.supply[3] - a.supply[3]);
+        require(burnedAtLock + burnedAtClaim == got, "burned in total == free delivered");
+        require(b.supply[1] - a.supply[1] == 1 && a.supply[3] == b.supply[3], "ascending order: escrowed id 1 burns");
+        require(a.gate[1] == 0 && a.gate[3] == 1, "gate keeps only the owed id 3");
+        require(gate.owed(holder, 3) == 1 && gate.owed(holder, 1) == 0, "remainder owed to the holder");
+        require(gate.totalOwed(3) == 1 && gate.escrowOf(1) == 0 && gate.escrowOf(3) == 0, "escrow emptied");
+        _requireNothingPending("3 claim");
         (address h,,) = gate.lockInfo();
         require(h == address(0) && gate.publicBatchRequired(), "claim must end the lock and set publicBatchRequired");
-        console.log("3. holder batch capped at 2, leftover pot kept (no overflow), lock ended, gap rule armed");
+        _requireBalanced("3 claim");
+
+        // Pull the refund.
+        vm.prank(holder);
+        gate.withdraw(_two(1, 3));
+        Snap memory w = _snap();
+        require(w.holder[3] == a.holder[3] + 1 && w.holder[1] == a.holder[1], "withdraw returns the owed id 3 only");
+        require(w.gate[3] == 0 && gate.owed(holder, 3) == 0 && gate.totalOwed(3) == 0, "nothing owed after withdraw");
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(w.stranger[id] == b.stranger[id], "bystander untouched by the claim and withdraw");
+        }
+        vm.prank(holder);
+        (bool ok, bytes memory ret) = address(gate).call(abi.encodeCall(gate.withdraw, (_two(1, 3))));
+        require(
+            !ok
+                && keccak256(ret) == keccak256(abi.encodeWithSelector(StepLockGate.StepLock__NothingOwed.selector)),
+            "a second withdraw must revert StepLock__NothingOwed"
+        );
+        _requireBalanced("3 withdraw");
+        console.log("3. early claim: free 2 == burned 2 (id 1 x2), id 3 owed then withdrawn; lock ended");
     }
 
     function _step4GapRule() internal {
-        _mintProtocolNFTs(holder, 2, 1);
-        _mintProtocolNFTs(stranger, 3, 1);
-        vm.prank(holder);
-        (bool ok, bytes memory ret) = address(gate).call(abi.encodeCall(gate.lock, (2, 1)));
+        Snap memory b = _snap();
         require(
-            !ok
-                && keccak256(ret)
-                    == keccak256(abi.encodeWithSelector(StepLockGate.StepLock__PublicBatchRequired.selector)),
+            _lockReverts(
+                stranger,
+                _one(2),
+                _one(2),
+                abi.encodeWithSelector(StepLockGate.StepLock__PublicBatchRequired.selector)
+            ),
             "a new lock must revert StepLock__PublicBatchRequired before a public batch"
         );
-        // The leftover pot plus the mints' Uniboost donations usually already hold >= 1 step; top up only if not.
+        Snap memory a = _snap();
+        require(a.stranger[2] == b.stranger[2] && a.gate[2] == 0, "rejected lock: NFTs stay with the sender");
+
+        // The leftover pot plus earlier donations usually already hold >= 1 step; top up only if not.
         _warpPastWindow();
         if (m.potSteps() == 0) _fundSteps(1);
         (, uint256 total,,,,,,) = m.previewBatchFor(stranger);
         require(_batch(stranger, total) >= 1, "public batch must mint");
         require(!gate.publicBatchRequired(), "the public batch must clear publicBatchRequired");
         _drain();
+
+        b = _snap();
         vm.prank(stranger);
-        gate.lock(3, 1);
+        nft.safeTransferFrom(stranger, address(gate), 2, 2, "");
+        a = _snap();
         (address h, uint256 reserved, bool live) = gate.lockInfo();
-        require(h == stranger && reserved == 1 && live, "new lock after the public batch");
-        console.log("4. gap rule: lock reverts StepLock__PublicBatchRequired, public batch, new lock(3, 1) ok");
+        require(h == stranger && reserved == 2 && live, "new lock after the public batch");
+        require(a.stranger[2] == b.stranger[2] - 2 && a.supply[2] == b.supply[2] - 1, "one id-2 burned at once");
+        require(a.gate[2] == 1 && gate.escrowOf(2) == 1, "one id-2 escrowed");
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(a.holder[id] == b.holder[id], "the former holder is a bystander now");
+        }
+        _requireBalanced("4");
+        console.log("4. gap rule: lock transfer reverts PublicBatchRequired, public batch, new lock [2] x [2] ok");
     }
 
     function _step5SweepAndLapse() internal {
-        // A separate-transaction direct transfer of 2 whole steps (>= SWEEP_FLOOR_USDC) is swept into V2
+        // A separate-transaction direct transfer of 3 whole steps (>= SWEEP_FLOOR_USDC) is swept into V2
         // by the next sweep (batchMint / lock / the permissionless sweepUnmetered), not left in the pot.
-        uint256 amount = 2 * _stepUSDC();
+        uint256 amount = 3 * _stepUSDC();
         require(amount >= m.SWEEP_FLOOR_USDC(), "transfer must be >= the sweep floor");
         (, uint256 bufBefore,,) = v2.streams(address(m), address(usdc));
         // collectNudge (inside the sweep) first settles the accrued stream OUT of the buffer to the minter.
@@ -306,17 +454,48 @@ contract AcceptStepLockLocal is Script {
 
         // On schedule: once the swept USDC meters in, the pot holds >= reserved + 1 steps -> lapsed.
         _warpPastWindow();
-        require(m.potSteps() >= 2, "swept USDC did not meter back in");
+        require(m.potSteps() >= 3, "swept USDC did not meter back in");
         (,, live) = gate.lockInfo();
-        require(!live, "the 1-step lock must lapse at reserved + 1 metered steps");
+        require(!live, "the 2-step lock must lapse at reserved + 1 metered steps");
 
+        Snap memory b = _snap();
         uint256 potSteps = m.potSteps();
         (, uint256 total,,,,,,) = m.previewBatchFor(holder);
-        uint256 got = _batch(holder, total); // the former holder may mint too; the public mints the whole pot
+        uint256 got = _batch(holder, total); // the public (here the former holder) mints the whole pot
         require(got == Math.min(potSteps, m.maxFreePerBatch()), "a lapsed lock: public batch mints the whole pot");
         (address h,,) = gate.lockInfo();
         require(h == address(0) && !gate.publicBatchRequired(), "the public batch ends the lapsed lock");
-        console.log("5. swept transfer meters in, 1-step lock lapses on schedule; public batch free:", got);
+
+        // Forfeit: the whole escrow (one id 2) burned in this transaction; nothing owed back to the locker.
+        Snap memory a = _snap();
+        require(a.supply[2] == b.supply[2] - 1 && a.gate[2] == 0, "lapse forfeits and burns the whole escrow");
+        require(a.stranger[2] == b.stranger[2], "the lapsed locker gets nothing back");
+        require(gate.owed(stranger, 2) == 0 && gate.totalOwed(2) == 0 && gate.escrowOf(2) == 0, "nothing owed");
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(a.holder[id] == b.holder[id], "the public minter's protocol NFTs untouched");
+        }
+        _requireNothingPending("5");
+        _requireBalanced("5");
+        console.log("5. swept transfer meters in, 2-step lock lapses; public batch free:", got);
+        console.log("   lapse forfeited the escrow: burned in the same transaction, nothing owed");
+    }
+
+    function _step5aSettleNoOp() internal {
+        _requireNothingPending("5a pre");
+        Snap memory b = _snap();
+        vm.recordLogs();
+        gate.settle();
+        require(vm.getRecordedLogs().length == 0, "settle() with nothing pending must emit nothing");
+        Snap memory a = _snap();
+        for (uint256 id = 1; id <= 3; ++id) {
+            require(
+                a.gate[id] == b.gate[id] && a.supply[id] == b.supply[id] && a.holder[id] == b.holder[id]
+                    && a.stranger[id] == b.stranger[id],
+                "settle() with nothing pending must change nothing"
+            );
+        }
+        _requireBalanced("5a");
+        console.log("5a. settle() with nothing pending: no-op");
     }
 
     function _step5bDustRestartPreview() internal {
