@@ -312,6 +312,7 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
         require(g.owner() == OWNER, "post: gate owner() != OWNER");
         require(address(g.minter()) == a.minter, "post: gate minter != lockable minter");
         require(address(g.nftMinter()) == NFT_MINTER, "post: gate nftMinter != NFTMinterV2");
+        require(address(g.nftToken()) == NFT_MINTER, "post: gate nftToken != NFTMinterV2 (escrow ERC1155)");
         require(g.enabled(), "post: gate.enabled() is false");
         uint256[] memory acc = g.acceptedIndices();
         require(acc.length == 3, "post: gate accepts != 3 indices");
@@ -323,6 +324,33 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
         require(IPauserV2ND(PAUSER_V2).isRegistered(a.gate), "post: gate not registered with PauserV2");
         require(!g.paused(), "post: gate is paused");
         require(_nft().authorizedBurners(a.gate), "post: gate is not an authorised NFTMinterV2 burner");
+        _requireGateAccountingBalanced(g);
+    }
+
+    /// @notice Escrow invariant (nft-staking:043): for ids 1/2/3 (the accepted lock currencies) and 4/5 (never
+    ///         accepted, so never held), `accounting(id)` returns `balance == escrow + pendingBurn + totalOwed`.
+    ///         Holds at all times, with or without user locks.
+    function _requireGateAccountingBalanced(StepLockGate g) internal view {
+        for (uint256 id = 1; id <= WBTC_INDEX; id++) {
+            (uint256 bal, uint256 accounted) = g.accounting(id);
+            require(bal == accounted, string.concat("post: gate accounting unbalanced for id ", vm.toString(id)));
+        }
+    }
+
+    /// @notice A FRESH escrow gate: no lock recorded (so none live), empty escrow, no pending burn, nothing owed and
+    ///         no NFT held for ids 1-5, gap rule clear. True right after deployment and until the first user lock.
+    function _requireGateFresh(StepLockAddrs memory a) internal view {
+        StepLockGate g = StepLockGate(a.gate);
+        (address holder,,) = g.lockInfo();
+        require(holder == address(0), "post: gate has a recorded lock (expected a fresh deployment)");
+        (uint256[] memory ids,) = g.escrow();
+        require(ids.length == 0, "post: gate escrow is not empty");
+        require(g.pendingBurnIndices().length == 0, "post: gate has pending burns");
+        require(!g.publicBatchRequired(), "post: gate publicBatchRequired set on a fresh deployment");
+        for (uint256 id = 1; id <= WBTC_INDEX; id++) {
+            (uint256 bal, uint256 accounted) = g.accounting(id);
+            require(bal == 0 && accounted == 0, string.concat("post: fresh gate holds or owes id ", vm.toString(id)));
+        }
     }
 
     /// @notice Index 5 on USDC (plan §4.8 / §4.12). `requireEqualNow`: the cutover's own end state, where indices 1-3

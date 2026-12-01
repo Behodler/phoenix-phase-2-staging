@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import "@forge-std/console.sol";
 import {StepLockMainnetBase} from "./helpers/StepLockMainnetBase.sol";
+import {StepLockGate} from "nft-staking/StepLockGate.sol";
 
 /**
  * @title VerifyStepLockMainnet  (phStaging2:142, sprint step-lock)
@@ -11,6 +12,9 @@ import {StepLockMainnetBase} from "./helpers/StepLockMainnetBase.sol";
  *         --sender, no state-changing cheats. Plan §6 layer 2 + §4.12:
  *           - addresses from the COMPLETED progress file (scripts/confirm-step-lock-progress.js), each == the book
  *             (scripts/patch-mainnet-addresses-step-lock.js fills the zero placeholders);
+ *           - ESCROW gate (story 147, nft-staking:043): `gate.nftToken() == NFTMinterV2`; `accounting(id)` balanced
+ *             for ids 1-5; no pending burn; at stage `awaiting_drain` a FRESH gate (no recorded lock, empty escrow,
+ *             nothing owed or held); at stage `complete` a user lock is logged, not refused;
  *           - `gate.enabled()`; accepted exactly 1/2/3; maxReservedSteps 10; maxPriceSpreadBps 10;
  *             `newMinter.lockGate() == gate`; gate + lockable on PauserV2 with `pauser() == PauserV2`; the gate an
  *             authorised burner, the lockable an authorised minter; V2 `minRestart(USDC) == SWEEP_FLOOR_USDC == 1e6`;
@@ -49,6 +53,7 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
         _requireBookMatchesConstants();
         _requireStepLockBookConstants();
         _requireStepLockState(a, complete, false);
+        _verifyEscrowGate(a, awaiting);
 
         (uint256[4] memory p, uint256 stepPrice, uint256 blockNo) = _pricesAtCutover(a);
         console.log("CUTOVER_BLOCK|", blockNo);
@@ -70,6 +75,30 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
             return;
         }
         console.log("STEP-LOCK VERIFY: OK (cutover complete)");
+    }
+
+    /// @notice Escrow gate (nft-staking:043, story 147). Always: `nftToken == NFT_MINTER` and balanced accounting
+    ///         for ids 1-5 (inside `_requireGateEnabled`), and no pending burn (burns from the gate's own balance by
+    ///         an authorised burner cannot fail, so a pending burn is an anomaly). Stage `awaiting_drain` (run 1's
+    ///         chain, minutes after `enable()`): the gate must be FRESH - no recorded lock, empty escrow, nothing
+    ///         owed or held. Stage `complete`: run 2 can land after users have locked during the drain window, so a
+    ///         recorded lock is legitimate there; it is logged, not refused.
+    function _verifyEscrowGate(StepLockAddrs memory a, bool awaiting) internal view {
+        StepLockGate g = StepLockGate(a.gate);
+        require(address(g.nftToken()) == NFT_MINTER, "verify: gate nftToken != NFTMinterV2");
+        require(g.pendingBurnIndices().length == 0, "verify: gate has pending burns (settle() failing?)");
+        (address holder, uint256 reserved, bool live) = g.lockInfo();
+        if (awaiting) {
+            _requireGateFresh(a);
+            console.log("ESCROW_GATE|fresh: no lock, empty escrow, no pending burn, balanced accounting ids 1-5");
+            return;
+        }
+        if (holder == address(0)) {
+            console.log("ESCROW_GATE|no lock recorded; no pending burn; balanced accounting ids 1-5");
+        } else {
+            console.log("ESCROW_GATE|user lock recorded (legitimate after run 1) holder / reserved:", holder, reserved);
+            console.log(live ? "ESCROW_GATE|lock is LIVE" : "ESCROW_GATE|lock is LAPSED (next public batch forfeits)");
+        }
     }
 
     /// @dev A progress-file address that has code and equals the book.
