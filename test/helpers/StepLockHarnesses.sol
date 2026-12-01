@@ -39,8 +39,37 @@ contract DeployStepLockHarness is DeployMainnetStepLock {
         progressPath = progressPath_;
     }
 
+    // ---- story 147: the test's own OWNER NFT watch, run at EVERY `_ownerInvariant` (txs and smoke calls) ----
+    bool public nftWatch;
+    uint256 public nftWatchChecks;
+    uint256[] internal nftWatchIds;
+    uint256[] internal nftWatchBalances;
+
     function setBooked(string memory key, address a) external {
         booked[keccak256(bytes(key))] = a;
+    }
+
+    /// @dev Snapshot OWNER's balance of every NFTMinterV2 id 0..nextIndex()+1; each later `_ownerInvariant` then
+    ///      requires them UNCHANGED (stricter than the script's not-increased), independently of the script's check.
+    function watchOwnerNfts() external {
+        nftWatch = true;
+        uint256 next = _nft().nextIndex();
+        for (uint256 id = 0; id <= next + 1; id++) {
+            nftWatchIds.push(id);
+            nftWatchBalances.push(_nft().balanceOf(OWNER, id));
+        }
+    }
+
+    function _ownerInvariant(string memory stage) internal override {
+        super._ownerInvariant(stage);
+        if (!nftWatch) return;
+        nftWatchChecks++;
+        for (uint256 i = 0; i < nftWatchIds.length; i++) {
+            require(
+                _nft().balanceOf(OWNER, nftWatchIds[i]) == nftWatchBalances[i],
+                string.concat("TEST: OWNER NFT balance changed at: ", stage, " id ", vm.toString(nftWatchIds[i]))
+            );
+        }
     }
 
     function setSkipEqualisation(bool v) external {
