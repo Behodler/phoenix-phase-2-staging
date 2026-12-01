@@ -16013,6 +16013,7 @@ export const stepLockGateAbi = [
         internalType: 'contract INFTMinterV2',
         type: 'address',
       },
+      { name: 'nftToken_', internalType: 'contract IERC1155', type: 'address' },
       {
         name: 'acceptedIndices_',
         internalType: 'uint256[]',
@@ -16060,6 +16061,16 @@ export const stepLockGateAbi = [
   },
   {
     type: 'function',
+    inputs: [{ name: 'id', internalType: 'uint256', type: 'uint256' }],
+    name: 'accounting',
+    outputs: [
+      { name: 'balance', internalType: 'uint256', type: 'uint256' },
+      { name: 'accounted', internalType: 'uint256', type: 'uint256' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     inputs: [
       { name: 'caller', internalType: 'address', type: 'address' },
       { name: 'potSteps', internalType: 'uint256', type: 'uint256' },
@@ -16098,13 +16109,20 @@ export const stepLockGateAbi = [
   },
   {
     type: 'function',
-    inputs: [
-      { name: 'index', internalType: 'uint256', type: 'uint256' },
-      { name: 'steps', internalType: 'uint256', type: 'uint256' },
+    inputs: [],
+    name: 'escrow',
+    outputs: [
+      { name: 'ids', internalType: 'uint256[]', type: 'uint256[]' },
+      { name: 'amounts', internalType: 'uint256[]', type: 'uint256[]' },
     ],
-    name: 'lock',
-    outputs: [],
-    stateMutability: 'nonpayable',
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'id', internalType: 'uint256', type: 'uint256' }],
+    name: 'escrowOf',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
   },
   {
     type: 'function',
@@ -16152,6 +16170,49 @@ export const stepLockGateAbi = [
   {
     type: 'function',
     inputs: [],
+    name: 'nftToken',
+    outputs: [{ name: '', internalType: 'contract IERC1155', type: 'address' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'operator', internalType: 'address', type: 'address' },
+      { name: 'from', internalType: 'address', type: 'address' },
+      { name: 'ids', internalType: 'uint256[]', type: 'uint256[]' },
+      { name: 'amounts', internalType: 'uint256[]', type: 'uint256[]' },
+      { name: '', internalType: 'bytes', type: 'bytes' },
+    ],
+    name: 'onERC1155BatchReceived',
+    outputs: [{ name: '', internalType: 'bytes4', type: 'bytes4' }],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'operator', internalType: 'address', type: 'address' },
+      { name: 'from', internalType: 'address', type: 'address' },
+      { name: 'id', internalType: 'uint256', type: 'uint256' },
+      { name: 'amount', internalType: 'uint256', type: 'uint256' },
+      { name: '', internalType: 'bytes', type: 'bytes' },
+    ],
+    name: 'onERC1155Received',
+    outputs: [{ name: '', internalType: 'bytes4', type: 'bytes4' }],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: '', internalType: 'address', type: 'address' },
+      { name: '', internalType: 'uint256', type: 'uint256' },
+    ],
+    name: 'owed',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
     name: 'owner',
     outputs: [{ name: '', internalType: 'address', type: 'address' }],
     stateMutability: 'view',
@@ -16179,6 +16240,20 @@ export const stepLockGateAbi = [
   },
   {
     type: 'function',
+    inputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    name: 'pendingBurn',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'pendingBurnIndices',
+    outputs: [{ name: '', internalType: 'uint256[]', type: 'uint256[]' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     inputs: [
       { name: 'caller', internalType: 'address', type: 'address' },
       { name: 'potSteps', internalType: 'uint256', type: 'uint256' },
@@ -16201,6 +16276,17 @@ export const stepLockGateAbi = [
     type: 'function',
     inputs: [],
     name: 'renounceOwnership',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'token', internalType: 'contract IERC20', type: 'address' },
+      { name: 'to', internalType: 'address', type: 'address' },
+      { name: 'amount', internalType: 'uint256', type: 'uint256' },
+    ],
+    name: 'rescueERC20',
     outputs: [],
     stateMutability: 'nonpayable',
   },
@@ -16237,6 +16323,27 @@ export const stepLockGateAbi = [
   },
   {
     type: 'function',
+    inputs: [],
+    name: 'settle',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'interfaceId', internalType: 'bytes4', type: 'bytes4' }],
+    name: 'supportsInterface',
+    outputs: [{ name: '', internalType: 'bool', type: 'bool' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    name: 'totalOwed',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     inputs: [{ name: 'newOwner', internalType: 'address', type: 'address' }],
     name: 'transferOwnership',
     outputs: [],
@@ -16246,6 +16353,13 @@ export const stepLockGateAbi = [
     type: 'function',
     inputs: [],
     name: 'unpause',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'ids', internalType: 'uint256[]', type: 'uint256[]' }],
+    name: 'withdraw',
     outputs: [],
     stateMutability: 'nonpayable',
   },
@@ -16263,7 +16377,41 @@ export const stepLockGateAbi = [
     ],
     name: 'AcceptedIndexSet',
   },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      { name: 'id', internalType: 'uint256', type: 'uint256', indexed: true },
+      {
+        name: 'amount',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+    ],
+    name: 'BurnDeferred',
+  },
   { type: 'event', anonymous: false, inputs: [], name: 'Disabled' },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      {
+        name: 'token',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      { name: 'to', internalType: 'address', type: 'address', indexed: true },
+      {
+        name: 'amount',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+    ],
+    name: 'ERC20Rescued',
+  },
   {
     type: 'event',
     anonymous: false,
@@ -16311,6 +16459,13 @@ export const stepLockGateAbi = [
         type: 'uint256',
         indexed: false,
       },
+      { name: 'k', internalType: 'uint256', type: 'uint256', indexed: false },
+      {
+        name: 'refunded',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
     ],
     name: 'LockClaimed',
   },
@@ -16330,6 +16485,12 @@ export const stepLockGateAbi = [
         type: 'uint256',
         indexed: false,
       },
+      {
+        name: 'refunded',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
     ],
     name: 'LockCleared',
   },
@@ -16344,15 +16505,15 @@ export const stepLockGateAbi = [
         indexed: true,
       },
       {
-        name: 'index',
-        internalType: 'uint256',
-        type: 'uint256',
-        indexed: true,
+        name: 'ids',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
+        indexed: false,
       },
       {
-        name: 'steps',
-        internalType: 'uint256',
-        type: 'uint256',
+        name: 'amounts',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
         indexed: false,
       },
       {
@@ -16392,6 +16553,12 @@ export const stepLockGateAbi = [
         type: 'uint256',
         indexed: false,
       },
+      {
+        name: 'forfeited',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
     ],
     name: 'LockLapsed',
   },
@@ -16406,15 +16573,15 @@ export const stepLockGateAbi = [
         indexed: true,
       },
       {
-        name: 'index',
-        internalType: 'uint256',
-        type: 'uint256',
-        indexed: true,
+        name: 'ids',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
+        indexed: false,
       },
       {
-        name: 'steps',
-        internalType: 'uint256',
-        type: 'uint256',
+        name: 'amounts',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
         indexed: false,
       },
       {
@@ -16525,6 +16692,20 @@ export const stepLockGateAbi = [
     type: 'event',
     anonymous: false,
     inputs: [
+      { name: 'id', internalType: 'uint256', type: 'uint256', indexed: true },
+      {
+        name: 'amount',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+    ],
+    name: 'Settled',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
       {
         name: 'account',
         internalType: 'address',
@@ -16533,6 +16714,31 @@ export const stepLockGateAbi = [
       },
     ],
     name: 'Unpaused',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      {
+        name: 'holder',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      {
+        name: 'ids',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
+        indexed: false,
+      },
+      {
+        name: 'amounts',
+        internalType: 'uint256[]',
+        type: 'uint256[]',
+        indexed: false,
+      },
+    ],
+    name: 'Withdrawn',
   },
   { type: 'error', inputs: [], name: 'EnforcedPause' },
   { type: 'error', inputs: [], name: 'ExpectedPause' },
@@ -16547,6 +16753,11 @@ export const stepLockGateAbi = [
     name: 'OwnableUnauthorizedAccount',
   },
   { type: 'error', inputs: [], name: 'ReentrancyGuardReentrantCall' },
+  {
+    type: 'error',
+    inputs: [{ name: 'token', internalType: 'address', type: 'address' }],
+    name: 'SafeERC20FailedOperation',
+  },
   {
     type: 'error',
     inputs: [
@@ -16586,6 +16797,7 @@ export const stepLockGateAbi = [
     ],
     name: 'StepLock__Locked',
   },
+  { type: 'error', inputs: [], name: 'StepLock__MintRejected' },
   { type: 'error', inputs: [], name: 'StepLock__NoAcceptedIndices' },
   { type: 'error', inputs: [], name: 'StepLock__NoLock' },
   {
@@ -16604,6 +16816,15 @@ export const stepLockGateAbi = [
   { type: 'error', inputs: [], name: 'StepLock__NotEnabled' },
   { type: 'error', inputs: [], name: 'StepLock__NotMinter' },
   { type: 'error', inputs: [], name: 'StepLock__NotPauser' },
+  { type: 'error', inputs: [], name: 'StepLock__NothingOwed' },
+  {
+    type: 'error',
+    inputs: [
+      { name: 'operator', internalType: 'address', type: 'address' },
+      { name: 'from', internalType: 'address', type: 'address' },
+    ],
+    name: 'StepLock__OperatorNotHolder',
+  },
   {
     type: 'error',
     inputs: [
@@ -16613,6 +16834,7 @@ export const stepLockGateAbi = [
     name: 'StepLock__PriceSpread',
   },
   { type: 'error', inputs: [], name: 'StepLock__PublicBatchRequired' },
+  { type: 'error', inputs: [], name: 'StepLock__RecipientIsOwner' },
   {
     type: 'error',
     inputs: [
@@ -16620,6 +16842,11 @@ export const stepLockGateAbi = [
       { name: 'reserved', internalType: 'uint256', type: 'uint256' },
     ],
     name: 'StepLock__WouldBeLapsed',
+  },
+  {
+    type: 'error',
+    inputs: [{ name: 'caller', internalType: 'address', type: 'address' }],
+    name: 'StepLock__WrongToken',
   },
   { type: 'error', inputs: [], name: 'StepLock__ZeroAddress' },
   { type: 'error', inputs: [], name: 'StepLock__ZeroSteps' },

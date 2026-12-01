@@ -7,6 +7,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ITokenMinterV2} from "@yield-claim-nft/interfaces/ITokenMinterV2.sol";
 import {INFTMinterV2} from "@yield-claim-nft/interfaces/INFTMinterV2.sol";
+import {IERC1155} from "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
 import {ATokenDispatcherV2} from "@yield-claim-nft/dispatchers/ATokenDispatcherV2.sol";
 import {BatchNFTMinterNudgeDiscount} from "nft-staking/BatchNFTMinterNudgeDiscount.sol";
@@ -68,9 +69,11 @@ interface IDonorStreamerSL {
  *      hook, PSM, sUSDS, route, OWNER as buyer); PauserV2 `setPauser` then `register`; streams USDC/phUSD/Kendu 30 d
  *      on V2 (whitelist BEFORE `registerStream`); `setNudgeStreamer(V2)` LAST (042 fails closed until the stream is
  *      registered, so no batch can run in between).
- *   4. Deploy StepLockGate (minter, NFTMinterV2, accepted 1/2/3, maxReservedSteps 10, maxPriceSpreadBps 10; disabled);
- *      PauserV2 `setPauser` then `register`; `newMinter.setLockGate(gate)`.
- *   5. NFTMinterV2 `setAuthorizedMinter(newMinter, true)`, `setAuthorizedBurner(gate, true)`.
+ *   4. Deploy the ESCROW StepLockGate (nft-staking:043/044; story 147): minter, NFTMinterV2 as `nftMinter_` AND as
+ *      `nftToken_` (the ERC1155 locks arrive from and refunds leave in; read back), accepted 1/2/3, maxReservedSteps 10,
+ *      maxPriceSpreadBps 10; disabled. PauserV2 `setPauser` then `register`; `newMinter.setLockGate(gate)`.
+ *   5. NFTMinterV2 `setAuthorizedMinter(newMinter, true)`, `setAuthorizedBurner(gate, true)` (the escrow gate burns
+ *      only its OWN balance: the compulsory NFT at lock, claim burns and lapse forfeits via `settle`).
  *   6. Repoint every donor of the old minter, derived on chain: `setNudgeStreamer(V2)` then `setBatchMinter` /
  *      `setRecipient` / `setNudgeAddress`(new). Require no donor targets the old minter and every donor of the new one
  *      is on V2. ONE-TX WINDOW per donor: between its two txs its donation reverts (`NotRegistered` on the streamer it
@@ -99,7 +102,10 @@ interface IDonorStreamerSL {
  *  PREVIEW (`PREVIEW_MODE=true`, `step-lock:preview`): OWNER prank on a fork, nothing signed, no progress written. It
  *  SIMULATES the drain at step 11 (an OWNER-prank `buyAndBurn` on the old minter at a 1%-under-quote floor), so the
  *  preview reaches the verifier-equivalent end state, then runs the phase-5 smoke and the global-pause sweep, both
- *  snapshot-reverted.
+ *  snapshot-reverted. The smoke exercises the ESCROW gate (story 147) with throwaway actors, never OWNER: a lock by
+ *  ERC1155 transfer (1 compulsory burn, the rest escrowed), an early claim (burned == free, the remainder owed and
+ *  returned by `withdraw`), a lapse (the whole escrow forfeited at the next public batch), a stranger's `settle()`
+ *  (no-op), and the sweep lock; `accounting(id)` balanced throughout.
  *
  *  NO FUNDS TO THE LEDGER: no step sends, rescues, mints or credits anything to OWNER `0xCad1...D0B6`. The OWNER
  *  invariant (USDC, phUSD, Kendu, USDS, sUSDS, EYE, WBTC, every NFTMinterV2 id; ETH non-increasing) is asserted after
@@ -118,7 +124,9 @@ interface IDonorStreamerSL {
 contract DeployMainnetStepLock is StepLockMainnetBase {
     /// @dev Gas budget of a fresh run 1. Measured on the fork test at block 26,514,000 (2026-11-28): 63 txs,
     ///      ~11.84M execution gas (prank-mode, CREATE code deposits included) + ~1.3M intrinsic = ~13.2M. 20M leaves
-    ///      ~50% for price drift and a resume; `_requiredOwnerEth` adds a further 20%.
+    ///      ~50% for price drift and a resume; `_requiredOwnerEth` adds a further 20%. Re-measured for the ESCROW gate
+    ///      (story 147, same block): run 1 63 txs, ~13.10M execution gas (+~1.25M: the larger gate's code deposit)
+    ///      + ~1.3M intrinsic = ~14.4M, still ~28% under 20M; unchanged.
     uint256 internal constant CUTOVER_GAS_BUDGET = 20_000_000;
     uint256 internal constant PREVIEW_DEFAULT_GAS_PRICE_WEI = 300_000_000;
     uint256 internal constant BLOCK_GAP_SECS = 12;
@@ -136,6 +144,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
     uint256 public deployedThisRun;
     /// @dev Set when step 11 refused (reserve not drained): the run stopped cleanly, stage `awaiting_drain`.
     bool public stoppedAwaitingDrain;
+    /// @dev The StepLockGate was CREATEd by this run (so it must still be fresh at the end-state check).
+    bool public gateDeployedThisRun;
     /// @dev Preview only: the drain was simulated between "runs".
     bool public drainSimulated;
     /// @dev The equalised USDC price (6 dp) of 1/2/3/5 this run set or found.
@@ -154,6 +164,16 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
     bool public smokeDustLeft;
     bool public smokeLockedOutReverted;
     bool public smokeGlobalPause;
+    // ---- escrow smoke results (story 147; nft-staking:043) ----
+    uint256 public smokeLockBurned;
+    uint256 public smokeLockEscrowed;
+    uint256 public smokeClaimBurned;
+    uint256 public smokeClaimWithdrawn;
+    uint256 public smokeLapseForfeited;
+    /// @dev OWNER-invariant checks run on the escrow smoke paths (lock, claim, withdraw, lapse, settle, sweep).
+    uint256 public smokeEscrowOwnerChecks;
+    bool public smokeSettleNoop;
+    bool public smokeAccountingBalanced;
 
     bool internal isPreview;
     string internal currentStep;
@@ -164,7 +184,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
 
     function run() external {
         console.log("=================================================");
-        console.log("  STEP-LOCK CUTOVER - MAINNET (phStaging2:142)");
+        console.log("  STEP-LOCK CUTOVER - MAINNET (phStaging2:142, escrow gate 147)");
         console.log("=================================================");
         require(block.chainid == CHAIN_ID, "Wrong chain ID - expected Mainnet (1)");
         isPreview = _previewModeFromEnv();
@@ -207,6 +227,9 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         } else {
             _requireStepLockState(a, true, equalisedThisRun);
         }
+        // Escrow gate (story 147): a gate this run deployed (and the preview's, before the smoke) holds nothing, owes
+        // nothing and has no lock. A gate adopted from run 1 may already carry user locks: balanced accounting only.
+        if (isPreview || gateDeployedThisRun) _requireGateFresh(a);
         if (equalisedThisRun) {
             _requirePricesGuarded([_price(1), _price(2), _price(3), _price(WBTC_INDEX)], _price(STEP_INDEX), "cutover");
         }
@@ -607,11 +630,17 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
                 OWNER,
                 IStepLockMinter(address(minter)),
                 INFTMinterV2(NFT_MINTER),
+                // nftToken_ (story 147, Configuration Safety): the ERC1155 the gate accepts locks from and pays
+                // `withdraw` refunds in. Source: nft-staking:043 `StepLockGate` NatSpec ("In production it IS
+                // `nftMinter` (NFTMinterV2 is the ERC1155); deploy scripts must assert `nftToken == nftMinter`")
+                // and the book's NFTMinterV2 row (NFT_MINTER, pinned in NudgeDiscountMainnetBase). Read back below.
+                IERC1155(NFT_MINTER),
                 _acceptedIndices(),
                 MAX_RESERVED_STEPS,
                 MAX_PRICE_SPREAD_BPS
             );
             _end();
+            gateDeployedThisRun = true;
             _recordCreate(KEY_GATE, n);
             console.log("4.0 StepLockGate deployed:", address(gate));
         }
@@ -619,6 +648,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         require(g.owner() == OWNER, "step 4: gate owner() != OWNER");
         require(address(g.minter()) == address(minter), "step 4: gate minter != lockable");
         require(address(g.nftMinter()) == NFT_MINTER, "step 4: gate nftMinter != NFTMinterV2");
+        require(address(g.nftToken()) == NFT_MINTER, "step 4: gate nftToken != NFTMinterV2 (escrow ERC1155)");
         require(
             g.acceptedIndices().length == 3 && g.acceptedIndex(1) && g.acceptedIndex(2) && g.acceptedIndex(3),
             "step 4: accepted indices != 1/2/3"
@@ -1042,28 +1072,53 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         address stranger = makeAddr("story142-smoke-stranger");
         address donor = makeAddr("story142-smoke-donor");
         address minter5 = makeAddr("story142-smoke-index5");
-        require(holder != OWNER && stranger != OWNER && donor != OWNER && minter5 != OWNER, "smoke actor is OWNER");
+        address lapser = makeAddr("story147-smoke-lapser");
+        require(
+            holder != OWNER && stranger != OWNER && donor != OWNER && minter5 != OWNER && lapser != OWNER,
+            "smoke actor is OWNER"
+        );
 
         _smokeDrainPot(stranger);
+        uint256 checks0 = ownerInvariantChecks;
         _smokeLockAndHolderBatch(holder, stranger, donor);
         _smokePublicBatch(stranger, donor);
+        _smokeLapse(lapser, stranger, donor);
         _smokeSweep(donor);
+        uint256 escrowChecks = ownerInvariantChecks - checks0;
         _smokeIndex5(minter5);
         _smokePause(stranger);
         _ownerInvariant("smoke (before revert)");
 
-        uint256[5] memory keep = [smokeHolderFree, smokePublicFree, smokeIndex5Paid, smokeSweptAmount, 0];
-        bool keepDust = smokeDustLeft;
-        bool keepLocked = smokeLockedOutReverted;
-        bool keepPause = smokeGlobalPause;
+        uint256[10] memory keep = [
+            smokeHolderFree,
+            smokePublicFree,
+            smokeIndex5Paid,
+            smokeSweptAmount,
+            smokeLockBurned,
+            smokeLockEscrowed,
+            smokeClaimBurned,
+            smokeClaimWithdrawn,
+            smokeLapseForfeited,
+            escrowChecks
+        ];
+        bool[5] memory keepB =
+            [smokeDustLeft, smokeLockedOutReverted, smokeGlobalPause, smokeSettleNoop, smokeAccountingBalanced];
         vm.revertToState(snap);
         smokeHolderFree = keep[0];
         smokePublicFree = keep[1];
         smokeIndex5Paid = keep[2];
         smokeSweptAmount = keep[3];
-        smokeDustLeft = keepDust;
-        smokeLockedOutReverted = keepLocked;
-        smokeGlobalPause = keepPause;
+        smokeLockBurned = keep[4];
+        smokeLockEscrowed = keep[5];
+        smokeClaimBurned = keep[6];
+        smokeClaimWithdrawn = keep[7];
+        smokeLapseForfeited = keep[8];
+        smokeEscrowOwnerChecks = keep[9];
+        smokeDustLeft = keepB[0];
+        smokeLockedOutReverted = keepB[1];
+        smokeGlobalPause = keepB[2];
+        smokeSettleNoop = keepB[3];
+        smokeAccountingBalanced = keepB[4];
         smokeRan = true;
         console.log("Smoke OK (reverted).");
     }
@@ -1137,21 +1192,58 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _ownerInvariant("smoke: protocol NFT mint");
     }
 
+    function _supply(uint256 id) internal view returns (uint256) {
+        return _nft().totalSupply(id);
+    }
+
+    /// @dev Escrow lock (nft-staking:043): `safeTransferFrom(locker, gate, id, n)` from the locker itself. Never OWNER.
+    function _escrowLock(address locker, uint256 id, uint256 n) internal {
+        require(locker != OWNER, "smoke actor is OWNER");
+        vm.prank(locker);
+        _nft().safeTransferFrom(locker, address(gate), id, n, "");
+        _ownerInvariant("smoke: escrow lock (ERC1155 transfer to the gate)");
+    }
+
+    /// @dev The gate's invariant for every protocol id: `balanceOf(gate, id) == escrow + pendingBurn + totalOwed`.
+    function _requireGateBalanced(string memory stage) internal view {
+        for (uint256 id = 1; id <= WBTC_INDEX; id++) {
+            (uint256 b, uint256 acct) = gate.accounting(id);
+            require(b == acct, string.concat("smoke: gate accounting unbalanced (", stage, ") id ", vm.toString(id)));
+        }
+    }
+
+    /// @dev Lock by transfer, early claim, withdraw (nft-staking:043 §11). The holder escrows 3 of id 1 (reserved 3:
+    ///      one compulsory burn, 2 escrowed) and keeps an id-3 NFT that must stay untouched. The pot is metered to 2
+    ///      steps (< reserved): a stranger reverts StepLock__Locked, the holder's batch delivers free == 2, so exactly
+    ///      2 burn in total (the compulsory 1 + 1 from escrow) and 1 is owed; `withdraw([1])` pays it back.
     function _smokeLockAndHolderBatch(address holder, address stranger, address donor) internal {
         _mintProtocolNFT(holder, 1);
-        _smokeDrainPot(stranger); // the mint's Uniboost donation streams into the pot
-        uint256 bal = _nft().balanceOf(holder, 1);
-        vm.prank(holder);
-        gate.lock(1, 1);
-        require(_nft().balanceOf(holder, 1) == bal - 1, "smoke: lock did not burn 1 NFT from msg.sender");
-        (address h, uint256 reserved, bool live) = gate.lockInfo();
-        require(h == holder && reserved == 1 && live, "smoke: lock not live for the holder");
-        console.log("SMOKE|lock(1, 1): 1 EYE NFT burned from msg.sender, lock live");
+        _mintProtocolNFT(holder, 1);
+        _mintProtocolNFT(holder, 1);
+        _mintProtocolNFT(holder, 3);
+        _smokeDrainPot(stranger); // the mints' Uniboost donations stream into the pot
+        uint256 bal1 = _nft().balanceOf(holder, 1);
+        uint256 bal3 = _nft().balanceOf(holder, 3);
+        uint256 sup1 = _supply(1);
+        uint256 sup3 = _supply(3);
+        require(bal1 >= 3 && bal3 >= 1, "smoke: holder setup");
 
-        // Fund exactly one step through V2 and meter it in: still live (lapse needs reserved + 1).
-        _fundSteps(donor, 1);
+        _escrowLock(holder, 1, 3);
+        require(_nft().balanceOf(holder, 1) == bal1 - 3, "smoke: lock did not take 3 id-1 NFTs from the holder");
+        require(_supply(1) == sup1 - 1, "smoke: a new lock must burn exactly 1 NFT (the compulsory step)");
+        require(gate.escrowOf(1) == 2 && _nft().balanceOf(address(gate), 1) == 2, "smoke: 2 id-1 NFTs not escrowed");
+        require(_nft().balanceOf(holder, 3) == bal3 && _supply(3) == sup3, "smoke: lock touched the holder's id 3");
+        _requireGateBalanced("after lock");
+        (address h, uint256 reserved, bool live) = gate.lockInfo();
+        require(h == holder && reserved == 3 && live, "smoke: lock not live for the holder at reserved 3");
+        smokeLockBurned = sup1 - _supply(1);
+        smokeLockEscrowed = gate.escrowOf(1);
+        console.log("SMOKE|escrow lock [1]x[3]: 1 burned, 2 escrowed, reserved 3, live");
+
+        // Early claim: meter the pot to 2 steps (< reserved 3).
+        _fundSteps(donor, 2);
         (,, live) = gate.lockInfo();
-        require(live, "smoke: lock must stay live at potSteps == reserved");
+        require(live, "smoke: lock must stay live at potSteps < reserved");
         (uint256 freeS,,,,,,, bool lockedOut) = minter.previewBatchFor(stranger);
         require(lockedOut && freeS == 0, "smoke: stranger must be locked out");
         (, uint256 totalH,,,,,,) = minter.previewBatchFor(holder);
@@ -1165,15 +1257,37 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         require(
             !ok
                 && keccak256(ret)
-                    == keccak256(abi.encodeWithSelector(StepLockGate.StepLock__Locked.selector, holder, uint256(1))),
-            "smoke: stranger batchMint must revert StepLock__Locked(holder, 1)"
+                    == keccak256(abi.encodeWithSelector(StepLockGate.StepLock__Locked.selector, holder, uint256(3))),
+            "smoke: stranger batchMint must revert StepLock__Locked(holder, 3)"
         );
         smokeLockedOutReverted = true;
+
         smokeHolderFree = _smokeBatch(holder);
-        require(smokeHolderFree == 1, "smoke: holder batch not capped at reserved");
+        require(smokeHolderFree == 2, "smoke: holder early-claim batch must deliver free == potSteps (2)");
+        smokeClaimBurned = sup1 - _supply(1);
+        require(smokeClaimBurned == smokeHolderFree, "smoke: burned in total (compulsory included) != free");
+        require(gate.escrowOf(1) == 0 && gate.pendingBurn(1) == 0, "smoke: claim left escrow or a pending burn");
+        require(gate.owed(holder, 1) == 1, "smoke: claim remainder (1) not owed to the holder");
         (h,,) = gate.lockInfo();
         require(h == address(0) && gate.publicBatchRequired(), "smoke: claim must end the lock (gap rule armed)");
-        console.log("SMOKE|holder batch capped at 1; stranger reverted StepLock__Locked");
+        _requireGateBalanced("after claim");
+
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = 1;
+        vm.prank(holder);
+        gate.withdraw(ids);
+        _ownerInvariant("smoke: escrow withdraw (claim remainder to the holder)");
+        require(_nft().balanceOf(holder, 1) == bal1 - 2, "smoke: withdraw did not return the 1 owed NFT");
+        require(gate.owed(holder, 1) == 0 && _nft().balanceOf(address(gate), 1) == 0, "smoke: gate kept id-1 NFTs");
+        smokeClaimWithdrawn = bal1 - 2 - (bal1 - 3);
+        vm.prank(holder);
+        try gate.withdraw(ids) {
+            revert("smoke: a second withdraw must revert StepLock__NothingOwed");
+        } catch (bytes memory err) {
+            require(bytes4(err) == StepLockGate.StepLock__NothingOwed.selector, "smoke: second withdraw wrong error");
+        }
+        _requireGateBalanced("after withdraw");
+        console.log("SMOKE|early claim: free 2 == burned 2 (compulsory + 1 escrow), 1 owed and withdrawn");
     }
 
     function _smokePublicBatch(address stranger, address donor) internal {
@@ -1184,8 +1298,56 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         console.log("SMOKE|public batch free:", smokePublicFree);
     }
 
+    /// @dev Lapse forfeits: a fresh lock [2]x[2] (1 burned, 1 escrowed) is left until the metered pot reaches
+    ///      reserved + 1; the next public batch ends it and the WHOLE escrow burns (inline `_settle`), nothing owed.
+    ///      `settle()` is then called by a stranger: permissionless, a no-op with nothing pending.
+    function _smokeLapse(address lapser, address stranger, address donor) internal {
+        _mintProtocolNFT(lapser, 2);
+        _mintProtocolNFT(lapser, 2);
+        _smokeDrainPot(stranger);
+        require(!gate.publicBatchRequired(), "smoke: gap rule still armed before the lapse lock");
+        uint256 bal2 = _nft().balanceOf(lapser, 2);
+        uint256 sup2 = _supply(2);
+        _escrowLock(lapser, 2, 2);
+        require(_supply(2) == sup2 - 1 && gate.escrowOf(2) == 1, "smoke: lapse lock != 1 burned + 1 escrowed");
+        (address h, uint256 reserved, bool live) = gate.lockInfo();
+        require(h == lapser && reserved == 2 && live, "smoke: lapse lock not live");
+
+        _fundSteps(donor, 3); // reserved + 1: lapsed
+        (h,, live) = gate.lockInfo();
+        require(h == lapser && !live, "smoke: lock must be recorded but lapsed at potSteps == reserved + 1");
+        (, bool lo) = gate.previewCap(stranger, minter.potSteps());
+        require(!lo, "smoke: a lapsed lock must not lock the public out");
+        uint256 free = _smokeBatch(stranger);
+        require(free >= 3, "smoke: public batch after the lapse delivered < 3");
+        (h,,) = gate.lockInfo();
+        require(h == address(0) && !gate.publicBatchRequired(), "smoke: public batch did not end the lapsed lock");
+        require(gate.escrowOf(2) == 0 && gate.pendingBurn(2) == 0, "smoke: lapse left escrow or a pending burn");
+        require(gate.owed(lapser, 2) == 0, "smoke: a lapsed lock must owe nothing");
+        require(_supply(2) == sup2 - 2 && _nft().balanceOf(address(gate), 2) == 0, "smoke: lapse escrow not burned");
+        require(_nft().balanceOf(lapser, 2) == bal2 - 2, "smoke: the lapser got NFTs back");
+        smokeLapseForfeited = sup2 - 1 - _supply(2);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = 2;
+        vm.prank(lapser);
+        try gate.withdraw(ids) {
+            revert("smoke: withdraw after a lapse must revert StepLock__NothingOwed");
+        } catch (bytes memory err) {
+            require(bytes4(err) == StepLockGate.StepLock__NothingOwed.selector, "smoke: lapse withdraw wrong error");
+        }
+
+        // settle(): permissionless, idempotent, never reverts; nothing is pending here.
+        vm.prank(stranger);
+        gate.settle();
+        _ownerInvariant("smoke: permissionless settle()");
+        require(gate.pendingBurnIndices().length == 0 && _supply(2) == sup2 - 2, "smoke: settle() changed state");
+        smokeSettleNoop = true;
+        _requireGateBalanced("after lapse + settle");
+        console.log("SMOKE|lapse: whole escrow (1) forfeited and burned by the public batch; settle() no-op");
+    }
+
     /// @dev Direct transfers: >= 1e6 is swept into V2 (metered, not counted in its own tx); < 1e6 stays parked.
-    ///      A lock is then admitted against the swept pot; preview == outcome.
+    ///      An escrow lock is then admitted against the swept pot; preview == outcome; the claim burns its escrow.
     function _smokeSweep(address donor) internal {
         // The locker's NFTs first: their Uniboost donations stream into the pot and are drained below.
         address locker = makeAddr("story142-smoke-locker");
@@ -1220,11 +1382,12 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         smokeDustLeft = minter.availablePotUSDC() == avail0 + dust;
         require(smokeDustLeft, "smoke: dust not left in place");
 
-        // Lock admission against the swept pot: still nothing metered -> a fresh lock is admitted.
-        vm.prank(locker);
-        gate.lock(2, 2);
+        // Escrow lock admission against the swept pot (the hook sweeps first): nothing metered -> admitted.
+        uint256 sup2 = _supply(2);
+        _escrowLock(locker, 2, 2);
         (address h, uint256 r, bool live) = gate.lockInfo();
         require(h == locker && r == 2 && live, "smoke: lock not admitted against the swept pot");
+        require(_supply(2) == sup2 - 1 && gate.escrowOf(2) == 1, "smoke: sweep lock != 1 burned + 1 escrowed");
         // The swept transfer meters in on schedule (2 steps: still live, lapse needs 3); the holder claims it.
         _warpPastWindow();
         (,, live) = gate.lockInfo();
@@ -1233,6 +1396,9 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         require(!lo && pFree == 2, "smoke: holder preview after the sweep != 2");
         uint256 got = _smokeBatch(locker);
         require(got == pFree, "smoke: preview != outcome for the holder after the sweep");
+        require(_supply(2) == sup2 - 2 && gate.owed(locker, 2) == 0, "smoke: full claim must burn the whole escrow");
+        _requireGateBalanced("after sweep claim");
+        smokeAccountingBalanced = true;
         console.log("SMOKE|swept direct transfer (raw):", amount);
     }
 
@@ -1328,7 +1494,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _ownerInvariant(currentStep);
     }
 
-    function _ownerInvariant(string memory stage) internal {
+    function _ownerInvariant(string memory stage) internal virtual {
         ownerInvariantChecks++;
         _assertOwnerBalancesNotIncreased(stage);
     }

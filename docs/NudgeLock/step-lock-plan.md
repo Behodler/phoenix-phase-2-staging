@@ -72,6 +72,10 @@ still lapse.
 
 **The gate burns on deposit and holds nothing.** It needs only burner authorisation on NFTMinterV2.
 
+> **Superseded 2026-11-30 (nft-staking:043/044, phStaging2:146): the gate now ESCROWS.** The burn-on-deposit
+> design in this section is kept for history; where it conflicts with the escrow amendment at the end of
+> §3.1, the amendment wins.
+
 **State**
 
 | Field | Meaning |
@@ -161,6 +165,40 @@ the text above, this paragraph wins.
   minter's `rescueERC20` is no longer the lock remedy. A rescue while a lock is live shrinks the buffer
   the lapse depends on, so `clearLock()` first.
 - The "grace step" and the accepted "holder sniping at lapse" below cover only natural, streamed lapse.
+
+**Amended 2026-11-30 (phStaging2:146): the gate escrows instead of burning on deposit.** This records what
+nft-staking:043 and 044 built (pinned by phStaging2:146 at nft-staking `54a5c41`; design in nft-staking
+`docs/multi-token-nudge.md` §11). Where it conflicts with the text above, this paragraph wins.
+
+- **A lock is an ERC1155 transfer, not a call.** `lock(index, steps)` no longer exists. The holder sends
+  protocol NFTs of any accepted indices (any mix) with `nft.safeTransferFrom` / `safeBatchTransferFrom(holder,
+  gate, ids, amounts, "")`, and the gate's receive hook records the lock with `reserved = Σ amounts`. The
+  hook trusts only `msg.sender == nftToken`, rejects mints, and requires `operator == from`, so an approved
+  operator cannot lock someone else's NFTs. Admission (enabled, active gate, sweep, gap rule, caps, lapse
+  backstop) is unchanged.
+- **One NFT burns at once; the rest is escrow.** A NEW lock burns one NFT of `ids[0]` (the anti-griefing
+  cost, the caller picks the index); the rest is held by the gate. An extension by the live holder adds
+  everything to escrow and burns nothing.
+- **Claim refunds the undelivered steps.** When the holder's batch delivers `k` free NFTs
+  (`k = min(batchPotSteps, reserved, maxFreePerBatch)`, exactly the minter's `free`), `k` NFTs are burned in
+  total: the compulsory one plus `k - 1` from escrow, in ascending index order. The rest is **owed** to the
+  holder and collected with `withdraw(ids)` (pull only). This replaces "minting early forfeits the
+  undelivered steps" above: minting early now forfeits nothing beyond the steps actually delivered.
+- **Lapse forfeits the whole escrow.** A public batch that ends a lapsed lock burns all of it. Only a claim
+  refunds, so locking the maximum and racing the lapse is never cheaper than claiming.
+- **`clearLock()` refunds a live lock and forfeits a lapsed one** (nft-staking:044): a live holder did
+  nothing wrong, so their escrow is owed back; a lapsed lock is treated exactly as a public batch would
+  treat it.
+- **Burns never block a mint.** `authorize` does accounting only and tries each pending burn in its own
+  try/catch; the permissionless, idempotent `settle()` burns anything still pending. The gate still needs
+  `setAuthorizedBurner(gate, true)` and burns **only from its own balance**, never from a holder.
+- **The gate holds user NFTs.** For every id, `balanceOf(gate, id) == escrow + pendingBurn + totalOwed`
+  (`accounting(id)`). Views: `lockInfo()`, `escrow()`, `escrowOf(id)`, `owed(holder, id)`, `totalOwed(id)`,
+  `pendingBurn(id)`, `pendingBurnIndices()`. There is **no NFT rescue**; `rescueERC20` handles stray ERC20s
+  only and refuses `owner()` as recipient.
+- **Deploy.** The constructor gains `IERC1155 nftToken_`. In production NFTMinterV2 **is** the ERC1155, so
+  every deploy passes the NFTMinterV2 address and asserts `gate.nftToken() == nftMinter`; the mock deploys
+  (`StepLockLocalWiring`) do the same and end with every id balanced at `(0, 0)`.
 
 ### 3.2 Lockable minter (copy of `BatchNFTMinterNudgeDiscount`)
 

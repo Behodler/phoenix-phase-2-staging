@@ -2653,7 +2653,8 @@ contract DeployMocksSepolia is Script {
         require(donorBefore - IERC20(token).balanceOf(deployer) == amount, "story-141: V2 pot seed debit mismatch");
     }
 
-    /// @dev Terminal story-141 end state, from `_requireStory137EndState`.
+    /// @dev Terminal story-141 end state, from `_requireStory137EndState`. Story 146 adds the escrow gate's
+    ///      `nftToken` (== NFTMinterV2) and its empty, balanced accounting.
     function _requireStory141EndState(address) internal view {
         BatchNFTMinterNudgeDiscountLockable m = lockableMinter;
         require(
@@ -2671,6 +2672,14 @@ contract DeployMocksSepolia is Script {
         );
         require(!pauser.isRegistered(address(usdcToWbtcAccumulator)), "story-141: accumulator must not be on PauserV2");
         require(address(m.lockGate()) == address(stepLockGate) && stepLockGate.enabled(), "story-141: gate wiring");
+        // Story 146 (escrow gate, nft-staking:043): production equality, the lock token IS NFTMinterV2 (the
+        // protocol ERC1155); the gate ends the run holding nothing, every id balanced at (0, 0).
+        require(
+            address(stepLockGate.nftToken()) == address(nftMinterV2),
+            "story-146: StepLockGate nftToken is not NFTMinterV2"
+        );
+        require(address(stepLockGate.nftMinter()) == address(nftMinterV2), "story-146: StepLockGate nftMinter");
+        StepLockLocalWiring.requireEmptyBalancedGate(stepLockGate);
         require(m.nudgeStreamer() == address(nudgeStreamerV2), "story-141: lockable streamer is not V2");
         require(
             nudgeStreamerV2.minRestart(address(rewardToken)) == StepLockLocalWiring.USDC_MIN_RESTART,

@@ -173,7 +173,7 @@ contract DeployMainnetStepLockForkTest is Test {
         assertTrue(s.drainSimulated(), "preview simulated the drain between runs");
         assertFalse(s.stoppedAwaitingDrain(), "preview reached the end state");
         assertTrue(s.smokeRan(), "smoke ran");
-        assertEq(s.smokeHolderFree(), 1, "holder batch capped at reserved (1)");
+        assertEq(s.smokeHolderFree(), 2, "holder early claim delivers free == potSteps (2 < reserved 3)");
         assertGe(s.smokePublicFree(), 1, "public batch after the claim");
         assertGt(s.smokeIndex5Paid(), 1e6, "mint(5) paid a real USDC price, not sats-as-USDC dust");
         assertGe(s.smokeSweptAmount(), 1e6, "a >= 1 USDC direct transfer was swept");
@@ -185,6 +185,84 @@ contract DeployMainnetStepLockForkTest is Test {
         assertLe(OWNER.balance, ethOwner, "OWNER ETH non-increasing");
         console.log("PREVIEW txs:", s.txCount());
         console.log("PREVIEW exec gas (prank, excl. intrinsic):", s.gasExecTotal());
+    }
+
+    // ---------------- story 147: the escrow gate (nft-staking:043/044) ----------------
+
+    /// @dev The preview smoke's escrow scenarios on the fork: lock by transfer (1 burned, 2 escrowed), early claim
+    ///      (burned == free == 2, 1 owed) + withdraw (1 returned), lapse (whole escrow forfeited, nothing owed),
+    ///      permissionless settle() no-op, the sweep lock's full claim, accounting balanced throughout.
+    function test_fork_escrow_earlyClaimRefunds_lapseForfeits() public {
+        if (!_fork()) return;
+        string memory path = _tmp("escrow");
+        DeployStepLockHarness s = new DeployStepLockHarness(true, path);
+        s.run();
+        assertTrue(s.smokeRan(), "smoke ran");
+        assertEq(s.smokeLockBurned(), 1, "a new escrow lock burns exactly the compulsory NFT");
+        assertEq(s.smokeLockEscrowed(), 2, "the rest of the transfer is escrowed (reserved 3 = 1 + 2)");
+        assertTrue(s.smokeLockedOutReverted(), "non-holder reverted StepLock__Locked(holder, 3)");
+        assertEq(s.smokeHolderFree(), 2, "early claim: free == potSteps (2)");
+        assertEq(s.smokeClaimBurned(), 2, "early claim: burned in total (compulsory included) == free");
+        assertEq(s.smokeClaimWithdrawn(), 1, "early claim: the remainder (1) is owed and withdraw() returns it");
+        assertEq(s.smokeLapseForfeited(), 1, "lapse: the whole escrow (1) is forfeited and burned");
+        assertTrue(s.smokeSettleNoop(), "settle() is permissionless and a no-op with nothing pending");
+        assertTrue(s.smokeAccountingBalanced(), "gate accounting balanced through every escrow scenario");
+        assertGe(s.smokeSweptAmount(), 1e6, "the sweep property still holds on the transfer-based lock");
+        assertFalse(vm.exists(path), "preview must not write the progress file");
+    }
+
+    /// @dev OWNER's balance of EVERY NFTMinterV2 id is unchanged (not merely not-increased) after every tx AND every
+    ///      smoke call of a full preview run, the escrow lock / withdraw / lapse / settle paths included. The
+    ///      harness's own check runs inside each `_ownerInvariant`, so a credit reverts the run at that call.
+    function test_fork_escrow_ownerNeverReceivesNfts() public {
+        if (!_fork()) return;
+        string memory path = _tmp("escrowowner");
+        uint256[6] memory before;
+        for (uint256 id = 0; id < 6; id++) {
+            before[id] = INFTMinterSLFork(NFT_MINTER).balanceOf(OWNER, id);
+        }
+        DeployStepLockHarness s = new DeployStepLockHarness(true, path);
+        s.watchOwner(_watched());
+        s.watchOwnerNfts();
+        s.run();
+        assertTrue(s.smokeRan(), "smoke ran");
+        assertEq(s.stepsWatched(), s.txCount(), "the ERC20/ETH watch saw every tx");
+        assertEq(s.nftWatchChecks(), s.ownerInvariantChecks(), "the NFT watch ran at every OWNER-invariant check");
+        assertGt(s.ownerInvariantChecks(), s.txCount(), "invariant ran after every tx and the post-cutover checks");
+        assertGe(s.smokeEscrowOwnerChecks(), 10, "the per-call invariant ran on the escrow smoke paths");
+        for (uint256 id = 0; id < 6; id++) {
+            assertEq(INFTMinterSLFork(NFT_MINTER).balanceOf(OWNER, id), before[id], "OWNER NFT balance changed");
+        }
+    }
+
+    /// @dev Run 1 (broadcast mode) deploys the escrow gate with nftToken == nftMinter == NFTMinterV2 and leaves it
+    ///      fresh; the verifier's escrow checks pass at stage awaiting_drain.
+    function test_fork_gateNftTokenIsNftMinter() public {
+        if (!_fork()) return;
+        string memory path = _tmp("nfttoken");
+        DeployStepLockHarness s = new DeployStepLockHarness(false, path);
+        s.run();
+        StepLockGate g = s.gate();
+        assertTrue(s.gateDeployedThisRun(), "run 1 deployed the gate");
+        assertEq(address(g.nftToken()), NFT_MINTER, "gate.nftToken() == NFTMinterV2");
+        assertEq(address(g.nftMinter()), NFT_MINTER, "gate.nftMinter() == NFTMinterV2");
+        assertTrue(INFTMinterSLFork(NFT_MINTER).authorizedBurners(address(g)), "gate is an authorised burner");
+        (address h,,) = g.lockInfo();
+        assertEq(h, address(0), "no lock on a fresh gate");
+        assertEq(g.pendingBurnIndices().length, 0, "no pending burn");
+        for (uint256 id = 1; id <= 5; id++) {
+            (uint256 b, uint256 acct) = g.accounting(id);
+            assertEq(b, 0, "fresh gate holds no NFT");
+            assertEq(acct, 0, "fresh gate accounts no NFT");
+        }
+        _markCompleted(path);
+        VerifyStepLockHarness v = new VerifyStepLockHarness(path);
+        v.setBooked("NudgeStreamerV2", address(s.v2()));
+        v.setBooked("NudgeDiscountLockableBatchMinter", address(s.minter()));
+        v.setBooked("StepLockGate", address(g));
+        v.setBooked("UsdcToWbtcAccumulator", address(s.acc()));
+        v.run(); // awaiting_drain: fresh escrow gate required
+        vm.removeFile(path);
     }
 
     // ---------------- broadcast mode: run 1 stops at step 11, drain, run 2 retires, run 3 sends 0 ----------------

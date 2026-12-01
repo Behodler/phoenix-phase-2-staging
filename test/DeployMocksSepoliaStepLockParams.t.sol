@@ -159,6 +159,17 @@ contract DeployMocksSepoliaStepLockParamsTest is Test {
         assertFalse(gate.acceptedIndex(5), "index 5 never locks");
         assertTrue(nft.authorizedBurners(address(gate)), "gate is a burner");
         assertTrue(pauser.isRegistered(address(gate)) && gate.pauser() == address(pauser), "gate on PauserV2");
+        // Story 146 (escrow gate, nft-staking:043): the lock token is NFTMinterV2 itself (production equality),
+        // and the freshly wired gate holds nothing: every id balanced at (0, 0), no lock, nothing pending.
+        assertEq(address(gate.nftToken()), address(nft), "gate nftToken == NFTMinterV2 (the ERC1155)");
+        assertEq(address(gate.nftMinter()), address(nft), "gate burns through NFTMinterV2");
+        assertEq(address(gate.minter()), address(m), "gate minter == lockable");
+        for (uint256 id = 1; id <= 5; ++id) {
+            (uint256 bal, uint256 acct) = gate.accounting(id);
+            assertEq(bal, 0, "gate holds no NFTs after wiring");
+            assertEq(acct, 0, "gate accounts for no NFTs after wiring");
+        }
+        StepLockLocalWiring.requireEmptyBalancedGate(gate);
 
         // Index 5 -> USDC.
         (address d5, uint256 p5, uint256 g5, bool disabled5) = nft.configs(5);
