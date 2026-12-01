@@ -92,6 +92,12 @@ BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:broadcast
 leaving it unset makes both the quote helper and the forge script refuse. Repeat until `pendingBuyUSDC()` on `0xD412`
 reads 0. `pendingStakerPhUSD` is only logged; the old minter carries it.
 
+Do not treat a manual `npm run step-lock:verify` in this window as a health check. The stage stays `awaiting_drain`
+until run 2, so the verifier still demands a fresh gate. Once any user has locked, a hand re-run fails with
+`post: gate has a recorded lock (expected a fresh deployment)`. That failure is expected, not a fault (story 147,
+Decision 2): the fresh check is meant for run 1's chained verify minutes after `enable()`. Run 2's chained verify, at
+stage `complete`, only logs the lock.
+
 ## Run 2
 
 ```bash
