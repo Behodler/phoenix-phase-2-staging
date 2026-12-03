@@ -1,4 +1,4 @@
-// Generated interface from local.json on 2026-12-03T11:38:59.173Z
+// Generated interface from local.json on 2026-12-03T20:32:53.891Z
 // Chain ID: 31337 (anvil)
 // This interface can be copied directly into UI projects
 
