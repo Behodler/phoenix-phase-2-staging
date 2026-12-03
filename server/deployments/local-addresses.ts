@@ -1,4 +1,4 @@
-// Generated from local.json on 2026-11-28T13:03:33.043Z
+// Generated from local.json on 2026-12-03T11:38:59.176Z
 // Chain ID: 31337 (anvil)
 
 import { ContractAddresses } from './addresses';
