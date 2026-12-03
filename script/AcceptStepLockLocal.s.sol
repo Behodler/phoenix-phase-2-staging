@@ -506,7 +506,7 @@ contract AcceptStepLockLocal is Script {
         console.log("4a. owner setter: 2 h extends relockAllowedAt by 3600, 0/169 refused, back to 1 h");
     }
 
-    function _cooldownSetEmitted(uint256 previous, uint256 current) internal returns (bool) {
+    function _cooldownSetEmitted(uint256 previous, uint256 current) internal view returns (bool) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             if (
