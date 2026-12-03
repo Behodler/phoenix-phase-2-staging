@@ -337,3 +337,89 @@ for (const key of ['nudge-discount:buy-and-burn:preview', 'nudge-discount:buy-an
         assert.match(calls[1], /^forge BUY_AND_BURN_MINTER=old /);
     });
 }
+
+// ------------------------------------------------------------------ story 148: anvil relock-cooldown skip key
+// Real node, STUB `cast` on PATH (logs every call; chain id, relockAllowedAt and the block timestamp come from env),
+// and a scratch progress file via STEP_LOCK_ANVIL_PROGRESS. Nothing reaches an RPC.
+
+const SKIP_KEY = 'step-lock:anvil:skip-relock-cooldown';
+const SKIP_GATE = '0xA4aE77554847958aC0854f06601267c9F9C75dfD';
+
+function runSkipKey({ chainId = '31337', allowedAt = '0', ts = '1000', progress } = {}) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const cmd = pkg.scripts[SKIP_KEY];
+    assert.ok(cmd, `missing npm key ${SKIP_KEY}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'story148-skip-'));
+    const log = path.join(dir, 'calls.log');
+    const next = path.join(dir, 'next-ts');
+    const prog = path.join(dir, 'progress.31337.json');
+    fs.writeFileSync(prog, progress ?? JSON.stringify({ contracts: { StepLockGate: { address: SKIP_GATE } } }));
+    fs.writeFileSync(
+        path.join(dir, 'cast'),
+        `#!/bin/sh\necho "cast $*" >> "${log}"\n` +
+            'case "$1" in\n' +
+            `  chain-id) echo "${chainId}";;\n` +
+            `  call) echo "${allowedAt} [stub]";;\n` +
+            `  block) if [ -f "${next}" ]; then cat "${next}"; else echo "${ts}"; fi;;\n` +
+            `  rpc) if [ "$2" = evm_setNextBlockTimestamp ]; then echo "$3" > "${next}"; fi; echo null;;\n` +
+            'esac\nexit 0\n',
+        { mode: 0o755 }
+    );
+    const r = spawnSync('sh', ['-c', cmd], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env: { PATH: `${dir}:${path.dirname(process.execPath)}:/usr/bin:/bin`, STEP_LOCK_ANVIL_PROGRESS: prog },
+    });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+    return { r, calls };
+}
+
+test(`${SKIP_KEY}: key is appended last, has a Story 148 description and runs the helper`, () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const keys = Object.keys(pkg.scripts);
+    assert.equal(keys[keys.length - 1], SKIP_KEY);
+    assert.equal(keys[keys.length - 2], `//${SKIP_KEY}`);
+    assert.match(pkg.scripts[`//${SKIP_KEY}`], /^Story 148 - /);
+    assert.equal(pkg.scripts[SKIP_KEY], 'node scripts/step-lock-anvil-skip-relock-cooldown.js');
+    assert.doesNotMatch(pkg.scripts['//step-lock:acceptance-local'], /PublicBatchRequired/);
+    assert.match(pkg.scripts['//step-lock:acceptance-local'], /StepLock__RelockCooldown/);
+});
+
+test(`${SKIP_KEY}: refuses a non-anvil chain before touching anything else`, () => {
+    for (const chainId of ['1', '11155111']) {
+        const { r, calls } = runSkipKey({ chainId, allowedAt: '5000' });
+        assert.notEqual(r.status, 0);
+        assert.match(r.stderr, /not anvil \(31337\)/);
+        assert.equal(calls.length, 1, calls.join('\n'));
+        assert.match(calls[0], /^cast chain-id --rpc-url http:\/\/localhost:8545$/);
+    }
+});
+
+test(`${SKIP_KEY}: no-op with no cooldown running (0 or already elapsed)`, () => {
+    for (const [allowedAt, ts] of [['0', '1000'], ['1000', '1000'], ['900', '1000']]) {
+        const { r, calls } = runSkipKey({ allowedAt, ts });
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /no cooldown running/);
+        assert.ok(calls.some((c) => c.startsWith(`cast call ${SKIP_GATE} relockAllowedAt()(uint256)`)), calls.join('\n'));
+        assert.ok(!calls.some((c) => c.startsWith('cast rpc')), calls.join('\n'));
+    }
+});
+
+test(`${SKIP_KEY}: a running cooldown -> evm_setNextBlockTimestamp(relockAllowedAt) then evm_mine`, () => {
+    const { r, calls } = runSkipKey({ allowedAt: '4600', ts: '1000' });
+    assert.equal(r.status, 0, r.stderr);
+    const rpc = calls.filter((c) => c.startsWith('cast rpc'));
+    assert.deepEqual(rpc, [
+        'cast rpc evm_setNextBlockTimestamp 4600 --rpc-url http://localhost:8545',
+        'cast rpc evm_mine --rpc-url http://localhost:8545',
+    ]);
+    assert.match(r.stdout, /1000 -> 4600/);
+});
+
+test(`${SKIP_KEY}: refuses a missing or zero StepLockGate in the progress file`, () => {
+    for (const progress of ['{"contracts":{}}', JSON.stringify({ contracts: { StepLockGate: { address: `0x${'0'.repeat(40)}` } } })]) {
+        const { r, calls } = runSkipKey({ allowedAt: '4600', progress });
+        assert.notEqual(r.status, 0);
+        assert.ok(!calls.some((c) => c.startsWith('cast rpc') || c.startsWith('cast call')), calls.join('\n'));
+    }
+});
