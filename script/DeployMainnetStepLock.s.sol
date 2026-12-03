@@ -637,7 +637,10 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
                 IERC1155(NFT_MINTER),
                 _acceptedIndices(),
                 MAX_RESERVED_STEPS,
-                MAX_PRICE_SPREAD_BPS
+                MAX_PRICE_SPREAD_BPS,
+                // Story 148 minimal compile fix (nft-staking:046 ctor's new last param); phStaging2:149 owns the
+                // substantive cutover rewrite (read-back, verifier, fork tests, runbook).
+                RELOCK_COOLDOWN_HOURS
             );
             _end();
             gateDeployedThisRun = true;
@@ -1269,7 +1272,11 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         require(gate.escrowOf(1) == 0 && gate.pendingBurn(1) == 0, "smoke: claim left escrow or a pending burn");
         require(gate.owed(holder, 1) == 1, "smoke: claim remainder (1) not owed to the holder");
         (h,,) = gate.lockInfo();
-        require(h == address(0) && gate.publicBatchRequired(), "smoke: claim must end the lock (gap rule armed)");
+        // Story 148 minimal compile fix: the gap rule is gone (nft-staking:046); the claim starts the relock cooldown.
+        require(
+            h == address(0) && gate.lockEndedAt() == vm.getBlockTimestamp(),
+            "smoke: claim must end the lock (relock cooldown started)"
+        );
         _requireGateBalanced("after claim");
 
         uint256[] memory ids = new uint256[](1);
@@ -1294,7 +1301,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _warpPastWindow();
         if (minter.potSteps() == 0) _fundSteps(donor, 1);
         smokePublicFree = _smokeBatch(stranger);
-        require(smokePublicFree >= 1 && !gate.publicBatchRequired(), "smoke: public batch must clear the gap rule");
+        // Story 148 minimal compile fix: no gap rule to clear (nft-staking:046); the window warp is far past the cooldown.
+        require(smokePublicFree >= 1, "smoke: public batch delivered nothing");
         console.log("SMOKE|public batch free:", smokePublicFree);
     }
 
@@ -1305,7 +1313,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _mintProtocolNFT(lapser, 2);
         _mintProtocolNFT(lapser, 2);
         _smokeDrainPot(stranger);
-        require(!gate.publicBatchRequired(), "smoke: gap rule still armed before the lapse lock");
+        // Story 148 minimal compile fix: the relock cooldown (nft-staking:046) must have elapsed before a new lock.
+        require(vm.getBlockTimestamp() >= gate.relockAllowedAt(), "smoke: relock cooldown still running before the lapse lock");
         uint256 bal2 = _nft().balanceOf(lapser, 2);
         uint256 sup2 = _supply(2);
         _escrowLock(lapser, 2, 2);
@@ -1321,7 +1330,11 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         uint256 free = _smokeBatch(stranger);
         require(free >= 3, "smoke: public batch after the lapse delivered < 3");
         (h,,) = gate.lockInfo();
-        require(h == address(0) && !gate.publicBatchRequired(), "smoke: public batch did not end the lapsed lock");
+        // Story 148 minimal compile fix: the lapse-ending public batch starts the relock cooldown (046, R2).
+        require(
+            h == address(0) && gate.lockEndedAt() == vm.getBlockTimestamp(),
+            "smoke: public batch did not end the lapsed lock (cooldown not started)"
+        );
         require(gate.escrowOf(2) == 0 && gate.pendingBurn(2) == 0, "smoke: lapse left escrow or a pending burn");
         require(gate.owed(lapser, 2) == 0, "smoke: a lapsed lock must owe nothing");
         require(_supply(2) == sup2 - 2 && _nft().balanceOf(address(gate), 2) == 0, "smoke: lapse escrow not burned");

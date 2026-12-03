@@ -65,6 +65,9 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     uint256 internal constant WBTC_INDEX = 5;
     uint256 internal constant MAX_RESERVED_STEPS = 10;
     uint256 internal constant MAX_PRICE_SPREAD_BPS = 10;
+    /// @dev relock-cooldown-plan.md decision R1/R5: global relock cooldown, whole hours; 1 h at deploy (product owner,
+    ///      2026-12-03). Story 148 minimal compile fix; phStaging2:149 owns the mainnet read-back and verifier.
+    uint256 internal constant RELOCK_COOLDOWN_HOURS = 1;
     uint256 internal constant PROTOCOL_GROWTH_BPS = 2;
     uint256 internal constant USDC_MIN_RESTART = 1e6;
     /// @dev The gate's decimal normalisation (D8): USDC 6 dp price x 1e12 vs the USDS 18 dp step price.
@@ -338,7 +341,7 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     }
 
     /// @notice A FRESH escrow gate: no lock recorded (so none live), empty escrow, no pending burn, nothing owed and
-    ///         no NFT held for ids 1-5, gap rule clear. True right after deployment and until the first user lock.
+    ///         no NFT held for ids 1-5, no lock ever ended (`lockEndedAt` 0). True right after deployment and until the first user lock.
     function _requireGateFresh(StepLockAddrs memory a) internal view {
         StepLockGate g = StepLockGate(a.gate);
         (address holder,,) = g.lockInfo();
@@ -346,7 +349,8 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
         (uint256[] memory ids,) = g.escrow();
         require(ids.length == 0, "post: gate escrow is not empty");
         require(g.pendingBurnIndices().length == 0, "post: gate has pending burns");
-        require(!g.publicBatchRequired(), "post: gate publicBatchRequired set on a fresh deployment");
+        // Story 148 minimal compile fix: nft-staking:046 removed the gap rule; a fresh gate has never ended a lock.
+        require(g.lockEndedAt() == 0, "post: gate lockEndedAt set on a fresh deployment (cooldown running)");
         for (uint256 id = 1; id <= WBTC_INDEX; id++) {
             (uint256 bal, uint256 accounted) = g.accounting(id);
             require(bal == 0 && accounted == 0, string.concat("post: fresh gate holds or owes id ", vm.toString(id)));
