@@ -15,7 +15,8 @@ import {
     VerifyStepLockHarness,
     BuyAndBurnTargetHarness,
     VerifyPauserV2WithStepLock,
-    StepLockConstants
+    StepLockConstants,
+    GateEnabledChecker
 } from "./helpers/StepLockHarnesses.sol";
 
 interface INFTMinterSLFork {
@@ -23,6 +24,10 @@ interface INFTMinterSLFork {
     function authorizedMinters(address m) external view returns (bool);
     function authorizedBurners(address m) external view returns (bool);
     function balanceOf(address account, uint256 id) external view returns (uint256);
+}
+
+interface IERC1155SLFork {
+    function safeTransferFrom(address from, address to, uint256 id, uint256 amount, bytes calldata data) external;
 }
 
 interface IPauserV2SLFork {
@@ -179,6 +184,7 @@ contract DeployMainnetStepLockForkTest is Test {
         assertGe(s.smokeSweptAmount(), 1e6, "a >= 1 USDC direct transfer was swept");
         assertTrue(s.smokeDustLeft(), "sub-1e6 dust was left in place");
         assertTrue(s.smokeLockedOutReverted(), "non-holder reverted StepLock__Locked");
+        assertTrue(s.smokeCooldownReverted(), "story 149: a stranger's lock in the relock cooldown reverted");
         assertTrue(s.smokeGlobalPause(), "PauserV2.pause() paused the lockable + gate");
         assertFalse(vm.exists(path), "preview must not write the progress file");
         assertEq(IERC20(USDC).balanceOf(OWNER), usdcOwner, "OWNER USDC unchanged");
@@ -263,6 +269,112 @@ contract DeployMainnetStepLockForkTest is Test {
         v.setBooked("UsdcToWbtcAccumulator", address(s.acc()));
         v.run(); // awaiting_drain: fresh escrow gate required
         vm.removeFile(path);
+    }
+
+    // ---------------- story 149: the relock cooldown (nft-staking:046) on the cutover state ----------------
+
+    /// @dev Run 1 deploys the gate with the 1 h cooldown (step 4 read-back) and no lock ever ended.
+    function test_fork_cutoverGate_relockCooldown1h_lockEndedAtZero() public {
+        if (!_fork()) return;
+        string memory path = _tmp("cooldown1h");
+        DeployStepLockHarness s = new DeployStepLockHarness(false, path);
+        s.run();
+        StepLockGate g = s.gate();
+        assertTrue(s.gateDeployedThisRun(), "run 1 deployed the gate");
+        assertTrue(g.enabled(), "gate enabled in run 1");
+        assertEq(g.relockCooldownHours(), 1, "relockCooldownHours == 1 (RELOCK_COOLDOWN_HOURS)");
+        assertEq(g.lockEndedAt(), 0, "lockEndedAt == 0 on the fresh cutover gate");
+        assertEq(g.relockAllowedAt(), 0, "relockAllowedAt == 0: no cooldown running");
+        assertEq(g.MIN_RELOCK_COOLDOWN_HOURS(), 1, "MIN 1");
+        assertEq(g.MAX_RELOCK_COOLDOWN_HOURS(), 168, "MAX 168");
+        vm.removeFile(path);
+    }
+
+    /// @dev After a claim on the cutover state the cooldown runs: a stranger's lock transfer reverts
+    ///      `StepLock__RelockCooldown(allowedAt)` (NFTs stay put) at the claim and at allowedAt - 1, and succeeds at
+    ///      exactly allowedAt.
+    function test_fork_relockCooldown_blocksAfterClaim_admitsAtAllowedAt() public {
+        if (!_fork()) return;
+        string memory path = _tmp("cooldownclaim");
+        DeployStepLockHarness s = new DeployStepLockHarness(false, path);
+        s.run();
+        StepLockGate g = s.gate();
+        address holder = makeAddr("story149-holder");
+        address stranger = makeAddr("story149-stranger");
+        address donor = makeAddr("story149-donor");
+        s.mintNftForTest(stranger, 2);
+        s.mintNftForTest(stranger, 2);
+        uint256 endedAt = s.claimForTest(holder, stranger, donor);
+        uint256 allowedAt = g.relockAllowedAt();
+        assertEq(allowedAt, endedAt + 1 hours, "relockAllowedAt == claim + 1 h");
+        bytes memory want = abi.encodeWithSelector(StepLockGate.StepLock__RelockCooldown.selector, allowedAt);
+
+        uint256 bal = INFTMinterSLFork(NFT_MINTER).balanceOf(stranger, 2);
+        assertGe(bal, 2, "stranger holds 2 accepted id-2 NFTs");
+        _expectLockRevert(address(g), stranger, 2, 2, want);
+        assertEq(INFTMinterSLFork(NFT_MINTER).balanceOf(stranger, 2), bal, "refused lock: NFTs stay with the sender");
+
+        vm.warp(allowedAt - 1);
+        _expectLockRevert(address(g), stranger, 2, 2, want);
+        assertEq(INFTMinterSLFork(NFT_MINTER).balanceOf(stranger, 2), bal, "refused at allowedAt - 1: NFTs stay");
+
+        vm.warp(allowedAt);
+        assertLe(s.minter().potSteps(), 2, "pot below the 2-step lock (no WouldBeLapsed)");
+        assertLe(s.minter().batchPotSteps(), 2, "sizing pot below the 2-step lock");
+        vm.prank(stranger);
+        IERC1155SLFork(NFT_MINTER).safeTransferFrom(stranger, address(g), 2, 2, "");
+        (address h, uint256 reserved, bool live) = g.lockInfo();
+        assertEq(h, stranger, "new lock at exactly allowedAt");
+        assertEq(reserved, 2, "reserved 2");
+        assertTrue(live, "live");
+        assertEq(g.lockEndedAt(), endedAt, "a new lock does not touch lockEndedAt");
+        vm.removeFile(path);
+    }
+
+    /// @dev `_requireGateEnabled` accepts an owner-tuned cooldown (24 h) at stage complete; the awaiting-drain
+    ///      fresh check (exact 1 h) refuses it - the documented drain-window caveat.
+    function test_fork_requireGateEnabled_acceptsTunedValue_atStageComplete() public {
+        if (!_fork()) return;
+        string memory path = _tmp("tuned");
+        DeployStepLockHarness s = new DeployStepLockHarness(false, path);
+        s.run();
+        StepLockGate g = s.gate();
+        vm.prank(OWNER);
+        g.setRelockCooldownHours(24);
+        assertEq(g.relockCooldownHours(), 24, "tuned to 24 h");
+
+        GateEnabledChecker c = new GateEnabledChecker();
+        address v2a = address(s.v2());
+        address ma = address(s.minter());
+        address aa = address(s.acc());
+        c.check(v2a, ma, address(g), aa);
+        vm.expectRevert(bytes("post: gate relockCooldownHours != RELOCK_COOLDOWN_HOURS (1) on a fresh deployment"));
+        c.checkFresh(v2a, ma, address(g), aa);
+
+        // Verifier at stage awaiting_drain fails on the tuned gate (caveat); stage complete passes.
+        _markCompleted(path);
+        VerifyStepLockHarness v = new VerifyStepLockHarness(path);
+        v.setBooked("NudgeStreamerV2", address(s.v2()));
+        v.setBooked("NudgeDiscountLockableBatchMinter", address(s.minter()));
+        v.setBooked("StepLockGate", address(g));
+        v.setBooked("UsdcToWbtcAccumulator", address(s.acc()));
+        vm.expectRevert(bytes("post: gate relockCooldownHours != RELOCK_COOLDOWN_HOURS (1) on a fresh deployment"));
+        v.run();
+
+        _humanDrain();
+        DeployStepLockHarness s2 = new DeployStepLockHarness(false, path);
+        _setBooked(s2, s);
+        s2.run(); // resume: step 4 accepts the tuned value within 1-168
+        assertFalse(s2.stoppedAwaitingDrain(), "run 2 completes");
+        assertEq(vm.parseJsonString(vm.readFile(path), ".stage"), "complete");
+        v.run(); // stage complete: bounds only, 24 h accepted
+        vm.removeFile(path);
+    }
+
+    function _expectLockRevert(address gate, address who, uint256 id, uint256 n, bytes memory want) internal {
+        vm.expectRevert(want);
+        vm.prank(who);
+        IERC1155SLFork(NFT_MINTER).safeTransferFrom(who, gate, id, n, "");
     }
 
     // ---------------- broadcast mode: run 1 stops at step 11, drain, run 2 retires, run 3 sends 0 ----------------

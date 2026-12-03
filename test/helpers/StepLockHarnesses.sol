@@ -6,6 +6,7 @@ import {DeployMainnetStepLock} from "../../script/DeployMainnetStepLock.s.sol";
 import {VerifyStepLockMainnet} from "../../script/VerifyStepLockMainnet.s.sol";
 import {NudgeDiscountBuyAndBurn} from "../../script/NudgeDiscountBuyAndBurn.s.sol";
 import {VerifyPauserV2Migration} from "../../script/VerifyPauserV2Migration.s.sol";
+import {SetRelockCooldownMainnet} from "../../script/SetRelockCooldownMainnet.s.sol";
 import {StepLockMainnetBase} from "../../script/helpers/StepLockMainnetBase.sol";
 import {BatchNFTMinterNudgeDiscount} from "nft-staking/BatchNFTMinterNudgeDiscount.sol";
 
@@ -47,6 +48,31 @@ contract DeployStepLockHarness is DeployMainnetStepLock {
 
     function setBooked(string memory key, address a) external {
         booked[keccak256(bytes(key))] = a;
+    }
+
+    // ---- story 149: drive the smoke's own helpers on a (non-reverted) cutover state ----
+
+    /// @dev A protocol NFT for `who` (pays USDC at the live price; its Uniboost donation streams into the pot).
+    function mintNftForTest(address who, uint256 index) external {
+        _mintProtocolNFT(who, index);
+    }
+
+    /// @dev On a cutover state with the gate enabled: `holder` locks 2 of id 1 (1 burned, 1 escrowed, reserved 2),
+    ///      the pot is metered to 1 step and the holder's batch claims it early, which ENDS the lock and stamps
+    ///      `lockEndedAt` (the relock cooldown starts at the returned timestamp). Throwaway actors, never OWNER.
+    function claimForTest(address holder, address stranger, address donor) external returns (uint256 endedAt) {
+        require(holder != OWNER && stranger != OWNER && donor != OWNER, "TEST: actor is OWNER");
+        _mintProtocolNFT(holder, 1);
+        _mintProtocolNFT(holder, 1);
+        _smokeDrainPot(stranger);
+        _escrowLock(holder, 1, 2);
+        (address h, uint256 reserved, bool live) = gate.lockInfo();
+        require(h == holder && reserved == 2 && live, "TEST: lock not live");
+        _fundSteps(donor, 1);
+        _smokeBatch(holder);
+        (h,,) = gate.lockInfo();
+        endedAt = vm.getBlockTimestamp();
+        require(h == address(0) && gate.lockEndedAt() == endedAt, "TEST: the claim did not end the lock");
     }
 
     /// @dev Snapshot OWNER's balance of every NFTMinterV2 id 0..nextIndex()+1; each later `_ownerInvariant` then
@@ -316,5 +342,70 @@ contract StepLockConstants is StepLockMainnetBase {
 
     function forwarderAddress(address v2, address lockable) external pure returns (address) {
         return _slForwarderAddress(v2, lockable);
+    }
+}
+
+/// @dev Story 149: `SetRelockCooldownMainnet` with an injected gate (the cutover-simulated one, or the real book when
+///      `useRealBook`), an injected RELOCK_COOLDOWN_HOURS (or "unset"), mode and sender.
+contract SetRelockCooldownHarness is SetRelockCooldownMainnet {
+    address internal gateBooked;
+    bool internal useRealBook;
+    bool internal hoursSet;
+    uint256 internal hoursValue;
+    bool internal immutable preview;
+    address internal sender = OWNER;
+
+    constructor(bool preview_) {
+        preview = preview_;
+    }
+
+    function setGate(address g) external {
+        gateBooked = g;
+    }
+
+    function setUseRealBook(bool v) external {
+        useRealBook = v;
+    }
+
+    function setHours(uint256 h) external {
+        hoursSet = true;
+        hoursValue = h;
+    }
+
+    function unsetHours() external {
+        hoursSet = false;
+        hoursValue = 0;
+    }
+
+    function setSender(address s) external {
+        sender = s;
+    }
+
+    function _resolveGate() internal view override returns (address) {
+        if (useRealBook) return super._resolveGate();
+        return gateBooked;
+    }
+
+    function _hoursFromEnv() internal view override returns (bool, uint256) {
+        return (hoursSet, hoursValue);
+    }
+
+    function _sender() internal view override returns (address) {
+        return sender;
+    }
+
+    function _previewModeFromEnv() internal view override returns (bool) {
+        return preview;
+    }
+}
+
+/// @dev Story 149: exposes `_requireGateEnabled` (the cutover's and the verifier's gate check) on a given gate.
+contract GateEnabledChecker is StepLockMainnetBase {
+    function check(address v2, address minter, address gate, address acc) external view {
+        _requireGateEnabled(StepLockAddrs(v2, minter, gate, acc));
+    }
+
+    function checkFresh(address v2, address minter, address gate, address acc) external view {
+        _requireGateFresh(StepLockAddrs(v2, minter, gate, acc));
     }
 }

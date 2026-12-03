@@ -2,6 +2,10 @@
 
 **Status:** Story plan for review. No code written, nothing broadcast.
 **Date:** 2026-12-03.
+**Story numbers (corrected 2026-12-03, phStaging2:149):** the contract story is **nft-staking:046** (045 was
+already taken by the pause-aware metering fix). The phStaging2 work is split in two: **phStaging2:148** (pin,
+DeployMocks/Sepolia params, acceptance, anvil key, hooks 0.29.0; §4.1, §4.2, §4.4 anvil, §4.5) and
+**phStaging2:149** (mainnet cutover, verifier, fork tests, owner-setter script and keys, runbook; §4.3, §4.4).
 **Scope:** Replace `StepLockGate`'s hardcoded public-batch gap rule (D2) with a global relock cooldown
 measured in whole hours. The owner can change it, and it is deployed at 1 hour. This needs one
 contract story in nft-staking and one integration story in phStaging2. The integration story covers the
@@ -59,7 +63,7 @@ reopening block is known to everyone, so the race is open.
 
 ---
 
-## 3. Contract change (nft-staking, story nft-staking:045)
+## 3. Contract change (nft-staking, story nft-staking:046)
 
 ### 3.1 State, errors, events
 
@@ -144,11 +148,11 @@ minter never reads `publicBatchRequired`.
 
 ---
 
-## 4. Integration (phStaging2, story phStaging2:148)
+## 4. Integration (phStaging2, stories phStaging2:148 and phStaging2:149)
 
 ### 4.1 Pin
 
-Bump `lib/nft-staking` to the merge that contains nft-staking:045. Nothing inside `lib/` is edited.
+Bump `lib/nft-staking` to the merge that contains nft-staking:046 (and 045). Nothing inside `lib/` is edited.
 
 ### 4.2 DeployMocks (anvil)
 
@@ -259,11 +263,12 @@ Mark it **not published**: the human publishes.
 
 ## 7. Work breakdown
 
-1. **nft-staking:045** — section 3, TDD, docs. Audit the change before the phStaging2 story merges
+1. **nft-staking:046** — section 3, TDD, docs. Audit the change before the phStaging2 story merges
    (the gate audit covers 043/044; this is a delta on admission and lock-end paths).
-2. **phStaging2:148** — section 4: pin, DeployMocks and acceptance, mainnet cutover plus verifier plus
-   fork tests, runbook, npm keys and the setter script, hooks 0.29.0 (not published).
+2. **phStaging2:148** — section 4: pin, DeployMocks and acceptance, anvil key, hooks 0.29.0 (not
+   published). **phStaging2:149** — the rest of section 4: mainnet cutover plus verifier plus fork tests,
+   runbook, npm keys and the setter script.
 3. **Later:** Sepolia (`DeployMocksSepolia` broadcast and its add-ons), and the phlimbo-ui countdown.
 
-The step-lock mainnet cutover (`step-lock:broadcast`) must not run until phStaging2:148 is merged,
+The step-lock mainnet cutover (`step-lock:broadcast`) must not run until phStaging2:149 is merged,
 because it would otherwise deploy the gap-rule gate.

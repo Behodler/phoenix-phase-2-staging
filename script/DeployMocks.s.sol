@@ -2425,7 +2425,8 @@ contract DeployMocks is Script {
     ///           as `_deployNudgeDiscountMinter` configures the current minter, on PauserV2, streams on V2;
     ///        2. the old nudge-discount minter frozen (PauserV2.unregister -> setPauser(deployer) -> pause),
     ///           kept under its `NudgeDiscountBatchMinter` key;
-    ///        3. `StepLockGate` (1/2/3, 10 steps, 10 bps, disabled), on PauserV2, `setLockGate`, burner;
+    ///        3. `StepLockGate` (1/2/3, 10 steps, 10 bps, 1 h relock cooldown (story 148, nft-staking:046),
+    ///           disabled), on PauserV2, `setLockGate`, burner;
     ///           story 146: the escrow gate, `nftToken_` = NFTMinterV2 (the ERC1155 a lock is sent on);
     ///        4. every donor repointed to the lockable minter AND to V2 (the old streamer stays for the
     ///           other minters);

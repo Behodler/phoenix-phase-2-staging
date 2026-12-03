@@ -5,6 +5,54 @@ All notable changes to the @behodler/phase2-wagmi-hooks package will be document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-03
+
+Story-148 (step-lock relock cooldown). `stepLockGateAbi` and `batchNftMinterNudgeDiscountLockableAbi` regenerated
+from nft-staking:045 + nft-staking:046, which phase-2-staging now pins (`lib/nft-staking` `54a5c41` -> `f9bfb91`).
+046 replaces the gate's public-batch gap rule with a global, owner-set **relock cooldown** in whole hours
+(1 h at deploy, bounds 1-168). **Breaking for `stepLockGateAbi` only**: `publicBatchRequired()` and
+`StepLock__PublicBatchRequired` are gone. The lockable minter's change (045) is additive: one new error. No other
+export changes. **Not published — the human publishes.**
+
+### How the relock cooldown works
+- Every lock end starts it: the holder's claim, a public batch that ends a LAPSED lock, and the owner's
+  `clearLock()` all set `lockEndedAt` to that block's timestamp.
+- Until `relockAllowedAt()` (= `lockEndedAt + relockCooldownHours * 3600`, or 0 before any lock has ever
+  ended) nobody, the previous holder included, can open a NEW lock: the ERC1155 lock transfer reverts
+  **`StepLock__RelockCooldown(allowedAt)`** and the NFTs stay with the sender. Decode `allowedAt` from that
+  error to tell the user when they can lock. Extensions of a live lock are never blocked.
+- **UI countdown**: read `relockAllowedAt()` and compare it with the latest block timestamp. It tracks owner
+  changes at once (an owner change applies to a cooldown that is already running), so re-read it rather than
+  caching a deadline.
+- A public batch no longer has to run between two locks; `publicBatchRequired()` no longer exists to poll.
+
+### Changed (`stepLockGateAbi`)
+- Removed `publicBatchRequired()` and the error `StepLock__PublicBatchRequired()`.
+- Constructor gains a LAST parameter `relockCooldownHours_` (`uint256`, whole hours, `[1, 168]`).
+- Added views `relockCooldownHours()`, `lockEndedAt()`, `relockAllowedAt()`, and the constants
+  `MIN_RELOCK_COOLDOWN_HOURS()` (1) and `MAX_RELOCK_COOLDOWN_HOURS()` (168).
+- Added owner setter `setRelockCooldownHours(uint256)`.
+- Added errors `StepLock__RelockCooldown(uint256 allowedAt)` and
+  `StepLock__RelockCooldownOutOfRange(uint256 hours_)`.
+- Added event `RelockCooldownSet(uint256 previous, uint256 current)` (emitted by the constructor with
+  `previous` 0, and by every `setRelockCooldownHours`).
+- Behaviour (045, no ABI change): a pause of the lockable minter freezes the metered pot, so time spent paused
+  cannot lapse a lock. `clearLock()` forfeits only a lock the holder could have claimed; it REFUNDS the escrow
+  when the lock is live, `potSteps()` reverts, the minter is paused, the minter's `lockGate()` is not this gate,
+  or NFTMinterV2 is paused.
+
+### Changed (`batchNftMinterNudgeDiscountLockableAbi`, nft-staking:045)
+- Added error `BatchMint__UnpauseSettleFailed()`: `unpause()` reverts with it if the stream checkpoint cannot be
+  settled. Pause-aware metering: stream accrual during a pause is not credited to the metered pot. No function,
+  event or existing error changed. `paused()` was already exported.
+
+### Address keys (phStaging2 `ContractAddresses`, not part of this package)
+- No key changes. `StepLockGate` keeps its key; the anvil addresses are unchanged (same deploy order and nonces).
+
+### Not published
+Regenerated, version-bumped and logged here only. `update:hooks` / `publish:hooks` were not run;
+publishing is the human's step.
+
 ## [0.28.0] - 2026-12-01
 
 Story-146 (step-lock escrow). `stepLockGateAbi` regenerated from the escrow `StepLockGate`
