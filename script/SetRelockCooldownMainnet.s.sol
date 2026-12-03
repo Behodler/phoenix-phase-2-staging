@@ -22,7 +22,8 @@ import {StepLockMainnetBase} from "./helpers/StepLockMainnetBase.sol";
  *         broadcasting, the sender to be OWNER.
  *
  *         INPUT (REQUIRED, no default; CLAUDE.md "Configuration Safety"):
- *           RELOCK_COOLDOWN_HOURS   whole hours, within [gate.MIN_RELOCK_COOLDOWN_HOURS(), gate.MAX_RELOCK_COOLDOWN_HOURS()]
+ *           RELOCK_COOLDOWN_HOURS   whole hours, within
+ *                                   [gate.MIN_RELOCK_COOLDOWN_HOURS(), gate.MAX_RELOCK_COOLDOWN_HOURS()]
  *                                   = [1, 168]; refused before anything is sent when unset or out of range.
  *
  *         NO FUNDS TO THE LEDGER: the call moves no token. OWNER's watched balances (every step-lock token, the claim

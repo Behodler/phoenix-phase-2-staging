@@ -86,7 +86,8 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
     ///         for ids 1-5 (inside `_requireGateEnabled`), and no pending burn (burns from the gate's own balance by
     ///         an authorised burner cannot fail, so a pending burn is an anomaly). Stage `awaiting_drain` (run 1's
     ///         chain, minutes after `enable()`): the gate must be FRESH - no recorded lock, empty escrow, nothing
-    ///         owed or held, no lock ever ended (`lockEndedAt` 0) and the deploy-time 1 h relock cooldown (story 149). Stage `complete`: run 2 can land after users have locked during the drain window, so a
+    ///         owed or held, no lock ever ended (`lockEndedAt` 0) and the deploy-time 1 h relock cooldown
+    ///         (story 149). Stage `complete`: run 2 can land after users have locked during the drain window, so a
     ///         recorded lock is legitimate there; it is logged, not refused.
     function _verifyEscrowGate(StepLockAddrs memory a, bool awaiting) internal view {
         StepLockGate g = StepLockGate(a.gate);
