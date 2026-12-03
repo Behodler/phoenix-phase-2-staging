@@ -106,6 +106,7 @@ contract DeployMocksSepoliaStepLockParamsTest is Test {
     function test_d1ParametersArePinned() public pure {
         assertEq(StepLockLocalWiring.MAX_RESERVED_STEPS, 10, "maxReservedSteps (D1)");
         assertEq(StepLockLocalWiring.MAX_PRICE_SPREAD_BPS, 10, "maxPriceSpreadBps (D1)");
+        assertEq(StepLockLocalWiring.RELOCK_COOLDOWN_HOURS, 1, "relockCooldownHours (story 148, R1/R5: 1 h)");
         assertEq(StepLockLocalWiring.PROTOCOL_GROWTH_BPS, 2, "protocol + index-5 growth (2 bp)");
         assertEq(StepLockLocalWiring.USDC_MIN_RESTART, 1e6, "minRestart(USDC) (nft-staking:040/042)");
         uint256[] memory a = StepLockLocalWiring.acceptedIndices();
@@ -155,6 +156,10 @@ contract DeployMocksSepoliaStepLockParamsTest is Test {
         assertTrue(gate.enabled(), "gate enabled");
         assertEq(gate.maxReservedSteps(), 10);
         assertEq(gate.maxPriceSpreadBps(), 10);
+        // Story 148 (nft-staking:046): 1 h relock cooldown, and none running on a fresh gate.
+        assertEq(gate.relockCooldownHours(), 1, "relockCooldownHours == 1");
+        assertEq(gate.lockEndedAt(), 0, "lockEndedAt == 0 (no lock has ever ended)");
+        assertEq(gate.relockAllowedAt(), 0, "relockAllowedAt == 0 before the first lock end");
         assertTrue(gate.acceptedIndex(1) && gate.acceptedIndex(2) && gate.acceptedIndex(3), "1/2/3 accepted");
         assertFalse(gate.acceptedIndex(5), "index 5 never locks");
         assertTrue(nft.authorizedBurners(address(gate)), "gate is a burner");

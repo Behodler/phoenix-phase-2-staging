@@ -36,7 +36,9 @@ import {IMintDebtRatio} from "nft-staking/interfaces/IMintDebtRatio.sol";
 ///              The old minter keeps its `NudgeDiscountBatchMinter` address key and its mintFor right
 ///              (mainnet step 11 retires it only once its reserve is drained; out of scope here).
 ///           3. `deployGate`: `StepLockGate` (accepted 1/2/3, maxReservedSteps 10, maxPriceSpreadBps 10,
-///              enabled false; story 146: escrow gate, `nftToken_` = NFTMinterV2, which IS the ERC1155),
+///              1 h relock cooldown (story 148, nft-staking:046: replaces the public-batch gap rule;
+///              `lockEndedAt` 0 on a fresh gate), enabled false; story 146: escrow gate, `nftToken_` =
+///              NFTMinterV2, which IS the ERC1155),
 ///              PauserV2 (setPauser THEN register), `lockable.setLockGate(gate)`,
 ///              `NFTMinterV2.setAuthorizedBurner(gate, true)` (the escrow gate burns from its own balance).
 ///           4. (in the script) every donor is repointed to the lockable minter AND to V2.
@@ -57,6 +59,8 @@ library StepLockLocalWiring {
     uint256 internal constant MAX_RESERVED_STEPS = 10;
     /// @dev Plan §5 recommendation, adopted as D1: covers mints between the price read and setPrice.
     uint256 internal constant MAX_PRICE_SPREAD_BPS = 10;
+    /// @dev relock-cooldown-plan.md decision R1/R5: global relock cooldown, whole hours; 1 h at deploy (product owner, 2026-12-03).
+    uint256 internal constant RELOCK_COOLDOWN_HOURS = 1;
     /// @dev The mainnet target growth for the protocol NFTs (and index 5 at cutover), 2 bp.
     uint256 internal constant PROTOCOL_GROWTH_BPS = 2;
     /// @dev nft-staking:040/042: `minRestart(USDC)` MUST equal the lockable's `SWEEP_FLOOR_USDC` (1 USDC raw).
@@ -211,7 +215,8 @@ library StepLockLocalWiring {
             IERC1155(address(nftMinter)),
             acceptedIndices(),
             MAX_RESERVED_STEPS,
-            MAX_PRICE_SPREAD_BPS
+            MAX_PRICE_SPREAD_BPS,
+            RELOCK_COOLDOWN_HOURS
         );
         require(address(gate.nftToken()) == address(nftMinter), "story-146: gate nftToken != NFTMinterV2");
         require(address(gate.nftMinter()) == address(nftMinter), "story-146: gate nftMinter != NFTMinterV2");
@@ -224,6 +229,8 @@ library StepLockLocalWiring {
         );
         require(gate.maxReservedSteps() == MAX_RESERVED_STEPS, "story-141: maxReservedSteps != 10");
         require(gate.maxPriceSpreadBps() == MAX_PRICE_SPREAD_BPS, "story-141: maxPriceSpreadBps != 10");
+        require(gate.relockCooldownHours() == RELOCK_COOLDOWN_HOURS, "story-148: relockCooldownHours != 1");
+        require(gate.lockEndedAt() == 0, "story-148: gate must deploy with lockEndedAt 0 (no cooldown running)");
 
         gate.setPauser(address(pauser));
         pauser.register(address(gate));
@@ -239,6 +246,8 @@ library StepLockLocalWiring {
     /// @notice Story 146 end state: the escrow gate holds nothing it has not accounted for, and (straight
     ///         after a deploy) holds nothing at all. For every accepted index and the never-accepted 4/5,
     ///         `accounting(id)` must read `(0, 0)`, no lock is recorded and nothing is pending a burn.
+    ///         Story 148 (nft-staking:046): no lock has ever ended, so `lockEndedAt` is 0 and no relock
+    ///         cooldown is running.
     function requireEmptyBalancedGate(StepLockGate gate) internal view {
         uint256[5] memory ids = [uint256(1), 2, 3, STEP_INDEX, WBTC_INDEX];
         for (uint256 i; i < ids.length; ++i) {
@@ -250,6 +259,7 @@ library StepLockLocalWiring {
         require(gate.pendingBurnIndices().length == 0, "story-146: gate must deploy with nothing pending");
         (uint256[] memory escrowIds,) = gate.escrow();
         require(escrowIds.length == 0, "story-146: gate must deploy with an empty escrow");
+        require(gate.lockEndedAt() == 0, "story-148: gate must deploy with lockEndedAt 0 (no cooldown running)");
     }
 
     // ---------------------------------------------------------------- 5. index 5 -> USDC

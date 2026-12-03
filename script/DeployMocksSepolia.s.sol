@@ -1555,7 +1555,7 @@ contract DeployMocksSepolia is Script {
         // ====== PHASE 11.21: Step lock (story 141, ports DeployMocks Phase 11.21) ======
         // After 11.19, whose ratchet mints still stream into the old minter (it asserts that sink).
         // Same `StepLockLocalWiring` sequence as anvil: NudgeStreamerV2 + the lockable minter, the old
-        // minter frozen, StepLockGate, donors -> lockable + V2, index 5 -> UsdcToWbtcAccumulator,
+        // minter frozen, StepLockGate (1 h relock cooldown, story 148), donors -> lockable + V2, index 5 -> UsdcToWbtcAccumulator,
         // prices equalised (growth 2 bp), gate enabled. Then the V2 streams are seeded as 11.18 seeds
         // the old minter, so the lockable's pot fills on the same 1-day window for UI testing.
         _deployStepLock(deployer);
