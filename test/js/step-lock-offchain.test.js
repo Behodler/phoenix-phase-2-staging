@@ -374,11 +374,13 @@ function runSkipKey({ chainId = '31337', allowedAt = '0', ts = '1000', progress 
     return { r, calls };
 }
 
-test(`${SKIP_KEY}: key is appended last, has a Story 148 description and runs the helper`, () => {
+test(`${SKIP_KEY}: key is appended (story 149's setter keys follow it), has a Story 148 description and runs the helper`, () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const keys = Object.keys(pkg.scripts);
-    assert.equal(keys[keys.length - 1], SKIP_KEY);
-    assert.equal(keys[keys.length - 2], `//${SKIP_KEY}`);
+    const at = keys.indexOf(SKIP_KEY);
+    assert.ok(at > 0, `missing ${SKIP_KEY}`);
+    assert.equal(keys[at - 1], `//${SKIP_KEY}`);
+    assert.deepEqual(keys.slice(at + 1), SETTER_KEYS, 'only story 149 keys appended after it');
     assert.match(pkg.scripts[`//${SKIP_KEY}`], /^Story 148 - /);
     assert.equal(pkg.scripts[SKIP_KEY], 'node scripts/step-lock-anvil-skip-relock-cooldown.js');
     assert.doesNotMatch(pkg.scripts['//step-lock:acceptance-local'], /PublicBatchRequired/);
@@ -421,5 +423,58 @@ test(`${SKIP_KEY}: refuses a missing or zero StepLockGate in the progress file`,
         const { r, calls } = runSkipKey({ allowedAt: '4600', progress });
         assert.notEqual(r.status, 0);
         assert.ok(!calls.some((c) => c.startsWith('cast rpc') || c.startsWith('cast call')), calls.join('\n'));
+    }
+});
+
+// ---------------- story 149: the relock-cooldown owner setter keys ----------------
+
+const SET_PREVIEW = 'step-lock:set-relock-cooldown:preview';
+const SET_BROADCAST = 'step-lock:set-relock-cooldown:broadcast';
+const SETTER_KEYS = [`//${SET_PREVIEW}`, SET_PREVIEW, `//${SET_BROADCAST}`, SET_BROADCAST];
+
+test('setter keys: appended last in order, each with a Story 149 description first', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const keys = Object.keys(pkg.scripts);
+    assert.deepEqual(keys.slice(-4), SETTER_KEYS);
+    assert.match(pkg.scripts[`//${SET_PREVIEW}`], /^Story 149 - /);
+    assert.match(pkg.scripts[`//${SET_BROADCAST}`], /^Story 149 - /);
+    assert.match(pkg.scripts[`//${SET_BROADCAST}`], /LEDGER_NOTE/);
+    assert.match(pkg.scripts[`//${SET_PREVIEW}`], /RELOCK_COOLDOWN_HOURS=<n> npm run step-lock:set-relock-cooldown:preview/);
+    for (const k of ['//step-lock:preview', '//step-lock:broadcast']) {
+        assert.match(pkg.scripts[k], /1 h relock cooldown/, k);
+    }
+    assert.match(pkg.scripts['//step-lock:verify'], /relock cooldown within 1-168 h/);
+});
+
+test(`${SET_PREVIEW}: PREVIEW_MODE forge script, no --broadcast, no Ledger, no ledger recorder`, () => {
+    const { r, calls } = runKeyWithStubs(SET_PREVIEW, { RELOCK_COOLDOWN_HOURS: '2' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(calls.length, 1, calls.join('\n'));
+    assert.match(
+        calls[0],
+        /^forge .*PREVIEW_MODE=true script script\/SetRelockCooldownMainnet\.s\.sol:SetRelockCooldownMainnet --rpc-url http:\/\/stub\.invalid --sender 0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6 -vvv$/
+    );
+    assert.doesNotMatch(calls[0], /--broadcast|--ledger/);
+    assert.ok(!calls.some((c) => /ledger-record/.test(c)), 'no recorder on preview');
+});
+
+test(`${SET_BROADCAST}: forge (Ledger m/44'/60'/46'/0/0, --broadcast) then ledger-record LAST`, () => {
+    const { r, calls } = runKeyWithStubs(SET_BROADCAST, { RELOCK_COOLDOWN_HOURS: '2' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(calls.length, 2, calls.join('\n'));
+    assert.match(
+        calls[0],
+        /^forge .*script script\/SetRelockCooldownMainnet\.s\.sol:SetRelockCooldownMainnet .*--sender 0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6 --broadcast --skip-simulation --slow --ledger --hd-paths m\/44'\/60'\/46'\/0\/0 --legacy --with-gas-price 300000000 --gas-estimate-multiplier 200 -vvv$/
+    );
+    assert.doesNotMatch(calls[0], /PREVIEW_MODE=true/);
+    assert.match(calls[1], /^node .* scripts\/ledger-record\.js SetRelockCooldownMainnet\.s\.sol 1$/);
+});
+
+test('setter keys: RELOCK_COOLDOWN_HOURS is required - unset refuses before forge', () => {
+    for (const key of [SET_PREVIEW, SET_BROADCAST]) {
+        const { r, calls } = runKeyWithStubs(key);
+        assert.notEqual(r.status, 0, key);
+        assert.match(r.stderr, /RELOCK_COOLDOWN_HOURS is required/);
+        assert.equal(calls.length, 0, `${key}: nothing ran: ${calls.join('\n')}`);
     }
 });
