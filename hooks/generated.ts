@@ -4569,6 +4569,7 @@ export const batchNftMinterNudgeDiscountLockableAbi = [
     inputs: [{ name: 'caller', internalType: 'address', type: 'address' }],
     name: 'BatchMint__UnauthorizedBuyer',
   },
+  { type: 'error', inputs: [], name: 'BatchMint__UnpauseSettleFailed' },
   { type: 'error', inputs: [], name: 'BatchMint__ZeroBoostDivisor' },
   { type: 'error', inputs: [], name: 'BatchMint__ZeroBuyer' },
   { type: 'error', inputs: [], name: 'BatchMint__ZeroCap' },
@@ -16021,6 +16022,11 @@ export const stepLockGateAbi = [
       },
       { name: 'maxReservedSteps_', internalType: 'uint256', type: 'uint256' },
       { name: 'maxPriceSpreadBps_', internalType: 'uint256', type: 'uint256' },
+      {
+        name: 'relockCooldownHours_',
+        internalType: 'uint256',
+        type: 'uint256',
+      },
     ],
     stateMutability: 'nonpayable',
   },
@@ -16028,6 +16034,20 @@ export const stepLockGateAbi = [
     type: 'function',
     inputs: [],
     name: 'BPS',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'MAX_RELOCK_COOLDOWN_HOURS',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'MIN_RELOCK_COOLDOWN_HOURS',
     outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
     stateMutability: 'view',
   },
@@ -16121,6 +16141,13 @@ export const stepLockGateAbi = [
     type: 'function',
     inputs: [{ name: 'id', internalType: 'uint256', type: 'uint256' }],
     name: 'escrowOf',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'lockEndedAt',
     outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
     stateMutability: 'view',
   },
@@ -16268,8 +16295,15 @@ export const stepLockGateAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'publicBatchRequired',
-    outputs: [{ name: '', internalType: 'bool', type: 'bool' }],
+    name: 'relockAllowedAt',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'relockCooldownHours',
+    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
     stateMutability: 'view',
   },
   {
@@ -16318,6 +16352,13 @@ export const stepLockGateAbi = [
     type: 'function',
     inputs: [{ name: 'newPauser', internalType: 'address', type: 'address' }],
     name: 'setPauser',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'newHours', internalType: 'uint256', type: 'uint256' }],
+    name: 'setRelockCooldownHours',
     outputs: [],
     stateMutability: 'nonpayable',
   },
@@ -16692,6 +16733,25 @@ export const stepLockGateAbi = [
     type: 'event',
     anonymous: false,
     inputs: [
+      {
+        name: 'previous',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+      {
+        name: 'current',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+    ],
+    name: 'RelockCooldownSet',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
       { name: 'id', internalType: 'uint256', type: 'uint256', indexed: true },
       {
         name: 'amount',
@@ -16833,8 +16893,17 @@ export const stepLockGateAbi = [
     ],
     name: 'StepLock__PriceSpread',
   },
-  { type: 'error', inputs: [], name: 'StepLock__PublicBatchRequired' },
   { type: 'error', inputs: [], name: 'StepLock__RecipientIsOwner' },
+  {
+    type: 'error',
+    inputs: [{ name: 'allowedAt', internalType: 'uint256', type: 'uint256' }],
+    name: 'StepLock__RelockCooldown',
+  },
+  {
+    type: 'error',
+    inputs: [{ name: 'hours_', internalType: 'uint256', type: 'uint256' }],
+    name: 'StepLock__RelockCooldownOutOfRange',
+  },
   {
     type: 'error',
     inputs: [
