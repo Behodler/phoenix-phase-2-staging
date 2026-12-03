@@ -42,7 +42,10 @@ interface IUniV3RouterSL {
  *           accepted indices 1/2/3, MAX_RESERVED_STEPS 10, MAX_PRICE_SPREAD_BPS 10, growth 2 bp for 1/2/3/5,
  *           index-5 route Uniswap V3 USDC/WBTC 0.3% pool via SwapRouter v1, `treasuryRecipient` unset,
  *           `NudgeStreamerV2.minRestart(USDC) = 1e6` (== the Lockable's hardcoded SWEEP_FLOOR_USDC, nft-staking:042),
- *           streams USDC/phUSD/Kendu 30 days (the live USDC stream reads 2,592,000 s on 2026-11-28).
+ *           streams USDC/phUSD/Kendu 30 days (the live USDC stream reads 2,592,000 s on 2026-11-28),
+ *           StepLockGate `relockCooldownHours` 1 (RELOCK_COOLDOWN_HOURS; nft-staking:046, relock-cooldown-plan R1/R5,
+ *           no public batch needed between locks any more; the owner may tune it within 1-168 h via
+ *           `SetRelockCooldownMainnet`).
  */
 abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     // ---- book-checked (key names in comments) ----
@@ -65,8 +68,10 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     uint256 internal constant WBTC_INDEX = 5;
     uint256 internal constant MAX_RESERVED_STEPS = 10;
     uint256 internal constant MAX_PRICE_SPREAD_BPS = 10;
-    /// @dev relock-cooldown-plan.md decision R1/R5: global relock cooldown, whole hours; 1 h at deploy (product owner,
-    ///      2026-12-03). Story 148 minimal compile fix; phStaging2:149 owns the mainnet read-back and verifier.
+    /// @dev StepLockGate constructor `relockCooldownHours_` (nft-staking:046). Source: docs/NudgeLock/relock-cooldown-plan.md
+    ///      decisions R1/R5 (global relock cooldown in whole hours, 1 h at deploy; product owner, 2026-12-03). Read back
+    ///      exactly at step 4 and by `_requireGateFresh`; `_requireGateEnabled` accepts any owner-tuned value in
+    ///      [MIN_RELOCK_COOLDOWN_HOURS, MAX_RELOCK_COOLDOWN_HOURS] = [1, 168] (phStaging2:149).
     uint256 internal constant RELOCK_COOLDOWN_HOURS = 1;
     uint256 internal constant PROTOCOL_GROWTH_BPS = 2;
     uint256 internal constant USDC_MIN_RESTART = 1e6;
@@ -327,6 +332,15 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
         require(IPauserV2ND(PAUSER_V2).isRegistered(a.gate), "post: gate not registered with PauserV2");
         require(!g.paused(), "post: gate is paused");
         require(_nft().authorizedBurners(a.gate), "post: gate is not an authorised NFTMinterV2 burner");
+        // Relock cooldown (nft-staking:046, phStaging2:149): within the contract bounds, NOT exactly 1 h, because the
+        // owner may tune it during beta (`step-lock:set-relock-cooldown:*`).
+        uint256 cooldown = g.relockCooldownHours();
+        require(
+            cooldown >= g.MIN_RELOCK_COOLDOWN_HOURS() && cooldown <= g.MAX_RELOCK_COOLDOWN_HOURS(),
+            "post: gate relockCooldownHours outside [MIN, MAX] (1-168)"
+        );
+        console.log("GATE|relockCooldownHours", cooldown);
+        console.log("GATE|lockEndedAt / relockAllowedAt", g.lockEndedAt(), g.relockAllowedAt());
         _requireGateAccountingBalanced(g);
     }
 
@@ -341,7 +355,11 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     }
 
     /// @notice A FRESH escrow gate: no lock recorded (so none live), empty escrow, no pending burn, nothing owed and
-    ///         no NFT held for ids 1-5, no lock ever ended (`lockEndedAt` 0). True right after deployment and until the first user lock.
+    ///         no NFT held for ids 1-5, no lock ever ended (`lockEndedAt` 0, so no relock cooldown has ever run) and the
+    ///         deploy-time relock cooldown (`relockCooldownHours == RELOCK_COOLDOWN_HOURS`). True right after deployment
+    ///         until the first lock ends or the owner tunes the cooldown. CAVEAT (verifier, stage awaiting_drain):
+    ///         `lockEndedAt` never resets, so once a lock ends, or the owner runs the setter, in the drain window this
+    ///         check fails for good; run 2 moves the stage on (see docs/runbooks/step-lock-mainnet.md).
     function _requireGateFresh(StepLockAddrs memory a) internal view {
         StepLockGate g = StepLockGate(a.gate);
         (address holder,,) = g.lockInfo();
@@ -349,8 +367,12 @@ abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
         (uint256[] memory ids,) = g.escrow();
         require(ids.length == 0, "post: gate escrow is not empty");
         require(g.pendingBurnIndices().length == 0, "post: gate has pending burns");
-        // Story 148 minimal compile fix: nft-staking:046 removed the gap rule; a fresh gate has never ended a lock.
-        require(g.lockEndedAt() == 0, "post: gate lockEndedAt set on a fresh deployment (cooldown running)");
+        // nft-staking:046: a fresh gate has never ended a lock and still carries the deploy-time cooldown.
+        require(g.lockEndedAt() == 0, "post: gate lockEndedAt set on a fresh deployment (a lock has ended)");
+        require(
+            g.relockCooldownHours() == RELOCK_COOLDOWN_HOURS,
+            "post: gate relockCooldownHours != RELOCK_COOLDOWN_HOURS (1) on a fresh deployment"
+        );
         for (uint256 id = 1; id <= WBTC_INDEX; id++) {
             (uint256 bal, uint256 accounted) = g.accounting(id);
             require(bal == 0 && accounted == 0, string.concat("post: fresh gate holds or owes id ", vm.toString(id)));

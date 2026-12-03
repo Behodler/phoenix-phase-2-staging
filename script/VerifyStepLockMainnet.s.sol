@@ -15,6 +15,11 @@ import {StepLockGate} from "nft-staking/StepLockGate.sol";
  *           - ESCROW gate (story 147, nft-staking:043): `gate.nftToken() == NFTMinterV2`; `accounting(id)` balanced
  *             for ids 1-5; no pending burn; at stage `awaiting_drain` a FRESH gate (no recorded lock, empty escrow,
  *             nothing owed or held); at stage `complete` a user lock is logged, not refused;
+ *           - RELOCK COOLDOWN (nft-staking:046, story 149): always `relockCooldownHours()` within [1, 168] (the
+ *             owner may tune it during beta; logged with `lockEndedAt()` / `relockAllowedAt()`); at stage
+ *             `awaiting_drain` the fresh-gate check also demands `lockEndedAt() == 0` and exactly 1 h. CAVEAT:
+ *             `lockEndedAt` never resets, so a manual awaiting-drain verify fails for good once a lock ends (or the
+ *             setter runs) in the drain window; run 2 moves the stage to `complete` (runbook "Drain window");
  *           - `gate.enabled()`; accepted exactly 1/2/3; maxReservedSteps 10; maxPriceSpreadBps 10;
  *             `newMinter.lockGate() == gate`; gate + lockable on PauserV2 with `pauser() == PauserV2`; the gate an
  *             authorised burner, the lockable an authorised minter; V2 `minRestart(USDC) == SWEEP_FLOOR_USDC == 1e6`;
@@ -81,7 +86,7 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
     ///         for ids 1-5 (inside `_requireGateEnabled`), and no pending burn (burns from the gate's own balance by
     ///         an authorised burner cannot fail, so a pending burn is an anomaly). Stage `awaiting_drain` (run 1's
     ///         chain, minutes after `enable()`): the gate must be FRESH - no recorded lock, empty escrow, nothing
-    ///         owed or held. Stage `complete`: run 2 can land after users have locked during the drain window, so a
+    ///         owed or held, no lock ever ended (`lockEndedAt` 0) and the deploy-time 1 h relock cooldown (story 149). Stage `complete`: run 2 can land after users have locked during the drain window, so a
     ///         recorded lock is legitimate there; it is logged, not refused.
     function _verifyEscrowGate(StepLockAddrs memory a, bool awaiting) internal view {
         StepLockGate g = StepLockGate(a.gate);
@@ -90,7 +95,9 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
         (address holder, uint256 reserved, bool live) = g.lockInfo();
         if (awaiting) {
             _requireGateFresh(a);
-            console.log("ESCROW_GATE|fresh: no lock, empty escrow, no pending burn, balanced accounting ids 1-5");
+            console.log(
+                "ESCROW_GATE|fresh: no lock, empty escrow, no pending burn, lockEndedAt 0, cooldown 1 h, balanced 1-5"
+            );
             return;
         }
         if (holder == address(0)) {

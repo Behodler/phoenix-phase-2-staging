@@ -71,7 +71,9 @@ interface IDonorStreamerSL {
  *      registered, so no batch can run in between).
  *   4. Deploy the ESCROW StepLockGate (nft-staking:043/044; story 147): minter, NFTMinterV2 as `nftMinter_` AND as
  *      `nftToken_` (the ERC1155 locks arrive from and refunds leave in; read back), accepted 1/2/3, maxReservedSteps 10,
- *      maxPriceSpreadBps 10; disabled. PauserV2 `setPauser` then `register`; `newMinter.setLockGate(gate)`.
+ *      maxPriceSpreadBps 10, relockCooldownHours 1 (nft-staking:046; story 149: read back with `lockEndedAt() == 0`
+ *      when this run deploys it; a gate adopted on resume needs only the 1-168 bounds, the owner may have tuned it);
+ *      disabled. PauserV2 `setPauser` then `register`; `newMinter.setLockGate(gate)`.
  *   5. NFTMinterV2 `setAuthorizedMinter(newMinter, true)`, `setAuthorizedBurner(gate, true)` (the escrow gate burns
  *      only its OWN balance: the compulsory NFT at lock, claim burns and lapse forfeits via `settle`).
  *   6. Repoint every donor of the old minter, derived on chain: `setNudgeStreamer(V2)` then `setBatchMinter` /
@@ -104,8 +106,10 @@ interface IDonorStreamerSL {
  *  preview reaches the verifier-equivalent end state, then runs the phase-5 smoke and the global-pause sweep, both
  *  snapshot-reverted. The smoke exercises the ESCROW gate (story 147) with throwaway actors, never OWNER: a lock by
  *  ERC1155 transfer (1 compulsory burn, the rest escrowed), an early claim (burned == free, the remainder owed and
- *  returned by `withdraw`), a lapse (the whole escrow forfeited at the next public batch), a stranger's `settle()`
- *  (no-op), and the sweep lock; `accounting(id)` balanced throughout.
+ *  returned by `withdraw`) that starts the 1 h RELOCK COOLDOWN (story 149: `lockEndedAt == claim`, a stranger's lock
+ *  transfer reverts `StepLock__RelockCooldown(relockAllowedAt())` and its NFT stays put), a lapse (cooldown elapsed
+ *  first; the whole escrow forfeited at the next public batch, which restarts the cooldown), a stranger's `settle()`
+ *  (no-op), and the sweep lock (cooldown elapsed); `accounting(id)` balanced throughout.
  *
  *  NO FUNDS TO THE LEDGER: no step sends, rescues, mints or credits anything to OWNER `0xCad1...D0B6`. The OWNER
  *  invariant (USDC, phUSD, Kendu, USDS, sUSDS, EYE, WBTC, every NFTMinterV2 id; ETH non-increasing) is asserted after
@@ -126,7 +130,10 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
     ///      ~11.84M execution gas (prank-mode, CREATE code deposits included) + ~1.3M intrinsic = ~13.2M. 20M leaves
     ///      ~50% for price drift and a resume; `_requiredOwnerEth` adds a further 20%. Re-measured for the ESCROW gate
     ///      (story 147, same block): run 1 63 txs, ~13.10M execution gas (+~1.25M: the larger gate's code deposit)
-    ///      + ~1.3M intrinsic = ~14.4M, still ~28% under 20M; unchanged.
+    ///      + ~1.3M intrinsic = ~14.4M, still ~28% under 20M; unchanged. Re-measured for the RELOCK COOLDOWN gate and
+    ///      045's minter changes (story 149, 2026-12-03, same block 26,514,000, pin nft-staking f9bfb91): run 1 63 txs,
+    ///      13,485,067 execution gas (+~0.39M) + ~1.3M intrinsic = ~14.8M, ~26% under 20M (above the ~15% floor);
+    ///      unchanged.
     uint256 internal constant CUTOVER_GAS_BUDGET = 20_000_000;
     uint256 internal constant PREVIEW_DEFAULT_GAS_PRICE_WEI = 300_000_000;
     uint256 internal constant BLOCK_GAP_SECS = 12;
@@ -163,6 +170,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
     uint256 public smokeSweptAmount;
     bool public smokeDustLeft;
     bool public smokeLockedOutReverted;
+    /// @dev Story 149: a stranger's lock inside the relock cooldown reverted `StepLock__RelockCooldown`.
+    bool public smokeCooldownReverted;
     bool public smokeGlobalPause;
     // ---- escrow smoke results (story 147; nft-staking:043) ----
     uint256 public smokeLockBurned;
@@ -638,8 +647,8 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
                 _acceptedIndices(),
                 MAX_RESERVED_STEPS,
                 MAX_PRICE_SPREAD_BPS,
-                // Story 148 minimal compile fix (nft-staking:046 ctor's new last param); phStaging2:149 owns the
-                // substantive cutover rewrite (read-back, verifier, fork tests, runbook).
+                // relockCooldownHours_ (nft-staking:046, Configuration Safety): 1 h, relock-cooldown-plan R1/R5
+                // (product owner, 2026-12-03); sourced in StepLockMainnetBase. Read back below.
                 RELOCK_COOLDOWN_HOURS
             );
             _end();
@@ -658,6 +667,18 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         );
         require(g.maxReservedSteps() == MAX_RESERVED_STEPS, "step 4: maxReservedSteps != 10");
         require(g.maxPriceSpreadBps() == MAX_PRICE_SPREAD_BPS, "step 4: maxPriceSpreadBps != 10");
+        if (gateDeployedThisRun) {
+            require(g.relockCooldownHours() == RELOCK_COOLDOWN_HOURS, "step 4: relockCooldownHours != 1");
+            require(g.lockEndedAt() == 0, "step 4: lockEndedAt != 0 on a gate deployed this run");
+        } else {
+            // Resume (run 2): the gate went live in run 1, so locks may have ended and the owner may have tuned it.
+            require(
+                g.relockCooldownHours() >= g.MIN_RELOCK_COOLDOWN_HOURS()
+                    && g.relockCooldownHours() <= g.MAX_RELOCK_COOLDOWN_HOURS(),
+                "step 4: relockCooldownHours outside 1-168"
+            );
+        }
+        console.log("4.1 relockCooldownHours / lockEndedAt", g.relockCooldownHours(), g.lockEndedAt());
         if (g.pauser() != PAUSER_V2) {
             _begin("gate_setPauser");
             g.setPauser(PAUSER_V2);
@@ -1104,8 +1125,14 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
             smokeLapseForfeited,
             escrowChecks
         ];
-        bool[5] memory keepB =
-            [smokeDustLeft, smokeLockedOutReverted, smokeGlobalPause, smokeSettleNoop, smokeAccountingBalanced];
+        bool[6] memory keepB = [
+            smokeDustLeft,
+            smokeLockedOutReverted,
+            smokeGlobalPause,
+            smokeSettleNoop,
+            smokeAccountingBalanced,
+            smokeCooldownReverted
+        ];
         vm.revertToState(snap);
         smokeHolderFree = keep[0];
         smokePublicFree = keep[1];
@@ -1122,6 +1149,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         smokeGlobalPause = keepB[2];
         smokeSettleNoop = keepB[3];
         smokeAccountingBalanced = keepB[4];
+        smokeCooldownReverted = keepB[5];
         smokeRan = true;
         console.log("Smoke OK (reverted).");
     }
@@ -1272,12 +1300,13 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         require(gate.escrowOf(1) == 0 && gate.pendingBurn(1) == 0, "smoke: claim left escrow or a pending burn");
         require(gate.owed(holder, 1) == 1, "smoke: claim remainder (1) not owed to the holder");
         (h,,) = gate.lockInfo();
-        // Story 148 minimal compile fix: the gap rule is gone (nft-staking:046); the claim starts the relock cooldown.
+        // nft-staking:046 (story 149): the claim ends the lock and starts the relock cooldown.
         require(
             h == address(0) && gate.lockEndedAt() == vm.getBlockTimestamp(),
             "smoke: claim must end the lock (relock cooldown started)"
         );
         _requireGateBalanced("after claim");
+        _smokeRelockCooldown(stranger);
 
         uint256[] memory ids = new uint256[](1);
         ids[0] = 1;
@@ -1297,11 +1326,49 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         console.log("SMOKE|early claim: free 2 == burned 2 (compulsory + 1 escrow), 1 owed and withdrawn");
     }
 
+    /// @dev Story 149 (nft-staking:046): right after the claim the relock cooldown runs. A stranger holding an accepted
+    ///      id-1 NFT (minted here; its Uniboost donation streams into the pot, which `_smokePublicBatch` batches away)
+    ///      tries to lock by transfer: it reverts `StepLock__RelockCooldown(relockAllowedAt())` and the NFT stays put.
+    function _smokeRelockCooldown(address stranger) internal {
+        uint256 allowedAt = gate.relockAllowedAt();
+        require(
+            allowedAt == gate.lockEndedAt() + gate.relockCooldownHours() * 1 hours && gate.relockCooldownHours() == 1,
+            "smoke: relockAllowedAt != lockEndedAt + 1 h"
+        );
+        _mintProtocolNFT(stranger, 1);
+        require(vm.getBlockTimestamp() < allowedAt, "smoke: cooldown must still be running");
+        uint256 balS = _nft().balanceOf(stranger, 1);
+        uint256 balG = _nft().balanceOf(address(gate), 1);
+        uint256 sup1 = _supply(1);
+        require(balS >= 1, "smoke: stranger setup (no accepted NFT)");
+        vm.prank(stranger);
+        (bool ok, bytes memory ret) = NFT_MINTER.call(
+            abi.encodeWithSignature(
+                "safeTransferFrom(address,address,uint256,uint256,bytes)", stranger, address(gate), 1, 1, bytes("")
+            )
+        );
+        require(
+            !ok
+                && keccak256(ret)
+                    == keccak256(abi.encodeWithSelector(StepLockGate.StepLock__RelockCooldown.selector, allowedAt)),
+            "smoke: a lock inside the cooldown must revert StepLock__RelockCooldown(relockAllowedAt())"
+        );
+        require(
+            _nft().balanceOf(stranger, 1) == balS && _nft().balanceOf(address(gate), 1) == balG && _supply(1) == sup1,
+            "smoke: a refused lock moved or burned NFTs"
+        );
+        (address h,,) = gate.lockInfo();
+        require(h == address(0), "smoke: a refused lock was recorded");
+        _ownerInvariant("smoke: refused lock during the relock cooldown");
+        smokeCooldownReverted = true;
+        console.log("SMOKE|relock cooldown: stranger lock refused until", allowedAt);
+    }
+
     function _smokePublicBatch(address stranger, address donor) internal {
         _warpPastWindow();
         if (minter.potSteps() == 0) _fundSteps(donor, 1);
         smokePublicFree = _smokeBatch(stranger);
-        // Story 148 minimal compile fix: no gap rule to clear (nft-staking:046); the window warp is far past the cooldown.
+        // No flag to clear (nft-staking:046): a public batch with no lock recorded writes nothing to the gate.
         require(smokePublicFree >= 1, "smoke: public batch delivered nothing");
         console.log("SMOKE|public batch free:", smokePublicFree);
     }
@@ -1313,8 +1380,11 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         _mintProtocolNFT(lapser, 2);
         _mintProtocolNFT(lapser, 2);
         _smokeDrainPot(stranger);
-        // Story 148 minimal compile fix: the relock cooldown (nft-staking:046) must have elapsed before a new lock.
-        require(vm.getBlockTimestamp() >= gate.relockAllowedAt(), "smoke: relock cooldown still running before the lapse lock");
+        // The relock cooldown started by the claim must have elapsed (the window warps since are far past 1 h).
+        require(
+            vm.getBlockTimestamp() >= gate.relockAllowedAt(),
+            "smoke: relock cooldown still running before the lapse lock"
+        );
         uint256 bal2 = _nft().balanceOf(lapser, 2);
         uint256 sup2 = _supply(2);
         _escrowLock(lapser, 2, 2);
@@ -1330,7 +1400,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         uint256 free = _smokeBatch(stranger);
         require(free >= 3, "smoke: public batch after the lapse delivered < 3");
         (h,,) = gate.lockInfo();
-        // Story 148 minimal compile fix: the lapse-ending public batch starts the relock cooldown (046, R2).
+        // The lapse-ending public batch ends the lock and starts the relock cooldown (nft-staking:046, R2).
         require(
             h == address(0) && gate.lockEndedAt() == vm.getBlockTimestamp(),
             "smoke: public batch did not end the lapsed lock (cooldown not started)"
@@ -1395,7 +1465,12 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         smokeDustLeft = minter.availablePotUSDC() == avail0 + dust;
         require(smokeDustLeft, "smoke: dust not left in place");
 
-        // Escrow lock admission against the swept pot (the hook sweeps first): nothing metered -> admitted.
+        // Escrow lock admission against the swept pot (the hook sweeps first): nothing metered -> admitted. The
+        // cooldown the lapse-ending batch started has elapsed (the drain's window warps).
+        require(
+            vm.getBlockTimestamp() >= gate.relockAllowedAt(),
+            "smoke: relock cooldown still running before the sweep lock"
+        );
         uint256 sup2 = _supply(2);
         _escrowLock(locker, 2, 2);
         (address h, uint256 r, bool live) = gate.lockInfo();
