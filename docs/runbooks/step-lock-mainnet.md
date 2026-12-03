@@ -1,4 +1,4 @@
-# Runbook: step-lock mainnet cutover (phStaging2:142, escrow gate since phStaging2:147)
+# Runbook: step-lock mainnet cutover (phStaging2:142, escrow gate since phStaging2:147, relock cooldown since phStaging2:149)
 
 The human runs every broadcast in this runbook by hand with the Ledger (`m/44'/60'/46'/0/0`). No story or agent broadcasts.
 
@@ -6,8 +6,9 @@ Design: `docs/NudgeLock/step-lock-plan.md` (§4 is the cutover, §6 the price-eq
 Script: `script/DeployMainnetStepLock.s.sol`. Verifier: `script/VerifyStepLockMainnet.s.sol`.
 
 **Escrow gate (nft-staking:043/044, amended here by phStaging2:147).** The gate deployed in step 4 is the escrow
-`StepLockGate`, built from the `lib/nft-staking` pin `54a5c41` or later. Do not broadcast the older burn-at-lock script
-from 142. How it behaves:
+`StepLockGate` with the relock cooldown (nft-staking:046, wired here by phStaging2:148/149), built from the
+`lib/nft-staking` pin `f9bfb91` or later (nft-staking main, containing 045 and 046). Do not broadcast the older
+burn-at-lock script from 142, or the 147-only script: that one deploys the retired gap-rule gate. How it behaves:
 
 - **Locking is an ERC1155 transfer, not `lock()`.** The holder calls `NFTMinterV2.safeTransferFrom(holder, gate, id, n, "")`
   or `safeBatchTransferFrom(...)` for accepted ids 1/2/3. The holder must send it themselves (`operator == from`). The
@@ -19,11 +20,17 @@ from 142. How it behaves:
   NFTs to anyone. `withdraw` is never paused, so refunds cannot be frozen. A second `withdraw` with nothing owed reverts
   `StepLock__NothingOwed`.
 - **Lapse forfeits.** If the metered pot reaches `reserved + 1` before the holder claims, the lock has lapsed. The next
-  public batch ends it, and the **whole** escrow burns. Nothing is owed.
+  public batch ends it, and the **whole** escrow burns. Nothing is owed. That lapse-ending batch also starts the relock
+  cooldown (see below).
 - **`settle()` is permissionless.** Anyone may call `gate.settle()`. It retries any burn that failed inline, and burns
   only the gate's own balance. With nothing pending it is a no-op, and it never reverts.
 - **`clearLock()` (owner lever).** A live lock is refunded in full (owed, collected via `withdraw`). A lapsed lock is
-  forfeited. Either way a public batch must follow before the next lock.
+  forfeited. Either way the relock cooldown starts.
+- **Relock cooldown (replaces the old rule that a public batch had to follow every lock end).** Every lock end (claim, lapse forfeit or `clearLock`)
+  stamps `gate.lockEndedAt()` with its timestamp. No **new** lock is admitted before
+  `relockAllowedAt() = lockEndedAt + relockCooldownHours * 1 h`; a lock transfer inside the window reverts
+  `StepLock__RelockCooldown(allowedAt)` and the NFTs stay with the sender. The cutover deploys it at **1 h**. Extending a
+  live lock is never blocked. `lockEndedAt` never resets. No public batch is needed between locks any more.
 - **No NFT rescue exists.** Every NFT the gate holds is escrow, pending burn or owed, and
   `gate.accounting(id)` returns `(balance, escrow + pendingBurn + totalOwed)`, which are always equal.
 - **Never lock from the owner Ledger.** `withdraw` pays the locker, so an owner lock would credit the Ledger account.
@@ -40,10 +47,14 @@ The step-4 deploy passes NFTMinterV2 as both `nftMinter_` and `nftToken_` and re
    to USDC approvals and display. Under the escrow gate (147) the lock button is an ERC1155 transfer to the gate
    (`safeTransferFrom` / `safeBatchTransferFrom`, sent by the holder), not a `lock()` call. The UI must also offer
    **Withdraw** (`gate.withdraw(ids)` for the ids in `owed(holder, id)`) after an early claim or a `clearLock`, and say
-   that a lapsed lock forfeits its whole escrow.
+   that a lapsed lock forfeits its whole escrow. With no lock recorded, the lock panel has three states: **open**
+   (`relockAllowedAt() <= now`), **cooling down** (a countdown to `relockAllowedAt()`), and **lapsed lock recorded**
+   (the next public batch forfeits it and restarts the cooldown). The UI must decode
+   `StepLock__RelockCooldown(uint256 allowedAt)` (hooks 0.29.0, phStaging2:148) into the countdown.
 2. **Upstream audits.** The audits of nft-staking:036/037 (and 038-042) and yield-claim-nft:054 should be clean (plan §7).
-3. **Pins.** `lib/nft-staking` must contain nft-staking:038-044 (`54a5c41` or later: 043's escrow gate and 044's
-   lapsed-`clearLock` forfeit). `lib/yield-claim-nft` must contain 054.
+3. **Pins.** `lib/nft-staking` must contain nft-staking:038-046 (`f9bfb91` or later, phStaging2:148: 043's escrow gate,
+   044's lapsed-`clearLock` forfeit, 045's pause-aware metering and 046's relock cooldown). `lib/yield-claim-nft` must
+   contain 054.
 4. **Gas.** OWNER needs about `20M gas x STEP_LOCK_GAS_PRICE_WEI x 1.2` of ETH. The preview prints `ETH_BUDGET|`.
 5. **Preview against the live chain:**
 
@@ -54,7 +65,8 @@ The step-4 deploy passes NFTMinterV2 as both `nftMinter_` and `nftToken_` and re
 
    The preview simulates the old-reserve drain at step 11 and then runs the smoke. It rehearses the escrow paths with
    throwaway actors. A transfer lock burns 1 and escrows the rest. An early claim burns exactly `free`, and `withdraw`
-   returns the remainder. A lapse forfeits the whole escrow. `settle()` is called by a stranger. The sweep lock is
+   returns the remainder. The claim starts the 1 h relock cooldown: a stranger's lock transfer reverts
+   `StepLock__RelockCooldown(relockAllowedAt())` and keeps its NFT. A lapse forfeits the whole escrow and restarts it. `settle()` is called by a stranger. The sweep lock is
    claimed in full. Accounting stays balanced at each point. To rehearse the real run-1 stop instead, run
    `STEP_LOCK_PREVIEW_DRAIN=false npm run step-lock:preview`.
 
@@ -72,8 +84,9 @@ Run 1 sends steps 0-10 and stops cleanly at step 11 while the old minter `0xD412
   and `0xD412` to `postMigrationRemovals()`,
 - `pauser-v2-verify` checks the result,
 - `step-lock:verify` passes, but ends with an **INCOMPLETE (awaiting_drain)** banner. At this stage it also requires
-  a **fresh** escrow gate: `nftToken == NFTMinterV2`, no recorded lock, empty escrow, no pending burn, and nothing
-  held or owed for ids 1-5. Look for the `ESCROW_GATE|fresh` line,
+  a **fresh** escrow gate: `nftToken == NFTMinterV2`, no recorded lock, empty escrow, no pending burn, nothing
+  held or owed for ids 1-5, `lockEndedAt() == 0` and `relockCooldownHours() == 1`. Look for the `ESCROW_GATE|fresh`
+  and `GATE|relockCooldownHours` lines,
 - the ledger recorder runs last.
 
 Commit the book, the registry, `progress.step-lock.1.json` and `ledger/transactions.csv`.
@@ -97,6 +110,18 @@ until run 2, so the verifier still demands a fresh gate. Once any user has locke
 `post: gate has a recorded lock (expected a fresh deployment)`. That failure is expected, not a fault (story 147,
 Decision 2): the fresh check is meant for run 1's chained verify minutes after `enable()`. Run 2's chained verify, at
 stage `complete`, only logs the lock.
+
+The relock cooldown (phStaging2:149) adds two more cases of the same kind, and they are permanent for this stage,
+because `lockEndedAt` never resets:
+
+- once any lock has **ended** in the window (a claim, a lapse forfeit or a `clearLock`), a hand re-run fails with
+  `post: gate lockEndedAt set on a fresh deployment (a lock has ended)`;
+- once you have **tuned** the cooldown in the window (`step-lock:set-relock-cooldown:broadcast` with anything but 1),
+  it fails with `post: gate relockCooldownHours != RELOCK_COOLDOWN_HOURS (1) on a fresh deployment`.
+
+Both are expected. Run 2 moves the stage to `complete`, where the verifier only requires the cooldown to be within
+1-168 h and logs `lockEndedAt` / `relockAllowedAt`. Run 2's step 4 likewise accepts any in-bounds value on the adopted
+gate.
 
 ## Run 2
 
@@ -122,6 +147,7 @@ What to check after the broadcast (read-only, e.g. `cast call`):
 - `gate.pendingBurnIndices()` is empty. If it is not, anyone (including a script) can call `gate.settle()`. A burn
   that keeps failing means the gate lost its NFTMinterV2 burner right.
 - `gate.lockInfo()` shows the current lock, if any, and whether it is live.
+- The relock cooldown: see the next section.
 
 How users get refunds: after an early claim (or your `clearLock()` of a live lock), `gate.owed(holder, id)` is
 non-zero. The holder calls `gate.withdraw([ids])` from their own wallet to collect. Nobody else can withdraw for them,
@@ -131,6 +157,36 @@ and the gate never sends refunds by itself. A lapsed lock has nothing to refund.
 - The UI's mainnet address swap is manual (no story).
 - The accumulator's `treasuryRecipient` is unset on purpose. Until the owner sets it to a contract or multisig (never
   the owner EOA), no WBTC can leave the accumulator. The weekly WBTC buy uses phStaging2:143's `wbtc-accumulator:buy` keys.
+
+## Relock cooldown (read and change)
+
+Read it at any time:
+
+```bash
+GATE=<StepLockGate address from server/deployments/mainnet-addresses.ts>
+cast call $GATE "relockCooldownHours()(uint256)" --rpc-url $RPC_MAINNET   # 1 after the cutover
+cast call $GATE "lockEndedAt()(uint256)"         --rpc-url $RPC_MAINNET   # 0 until the first lock ends
+cast call $GATE "relockAllowedAt()(uint256)"     --rpc-url $RPC_MAINNET   # 0, or lockEndedAt + hours * 3600
+```
+
+A new lock is admitted once the latest block timestamp is at least `relockAllowedAt()`.
+
+Change it (owner only, whole hours, bounds `MIN_RELOCK_COOLDOWN_HOURS` 1 to `MAX_RELOCK_COOLDOWN_HOURS` 168):
+
+```bash
+RELOCK_COOLDOWN_HOURS=<n> npm run step-lock:set-relock-cooldown:preview
+RELOCK_COOLDOWN_HOURS=<n> LEDGER_NOTE="relock cooldown -> <n> h" npm run step-lock:set-relock-cooldown:broadcast
+```
+
+`RELOCK_COOLDOWN_HOURS` has no default: unset or outside 1-168, the script refuses before sending. It sends exactly one
+transaction, `setRelockCooldownHours(n)`, reads it back, asserts the OWNER balances are unchanged and logs the new
+`relockAllowedAt()`. The broadcast key ends with the tax-ledger recorder. The setter is not pause- or `enabled`-gated.
+
+The change applies **at once**, to a cooldown that is already running too, because the gate stores `lockEndedAt`, not
+a deadline. Shortening it can open the gate immediately; lengthening it pushes a running cooldown out. Before the
+cutover is broadcast and patched the book's `StepLockGate` is the zero placeholder, so the setter refuses with
+`preflight: mainnet-addresses.ts StepLockGate is the zero placeholder ...`. During the drain window, read the caveat in
+"Drain" above before tuning.
 
 ## If something stops mid-run
 

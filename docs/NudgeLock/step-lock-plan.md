@@ -353,11 +353,21 @@ recommendations as D1 (phStaging2:141): gap rule on (hardcoded), `maxReservedSte
 `maxPriceSpreadBps` 10, accepted indices 1/2/3, `treasuryRecipient` unset at deploy. The deploy-time
 `NudgeStreamerV2.minRestart(USDC)` is `1e6`, equal to the minter's hardcoded `SWEEP_FLOOR_USDC`.
 
+**Amended 2026-12-03 (nft-staking:046, phStaging2:148/149): the gap rule is superseded by a relock cooldown.**
+The owner replaced "public batch between locks" with a global, owner-set relock cooldown in whole
+hours (1-168), deployed at **1 h**: every lock end (claim, lapse forfeit, `clearLock`) stamps
+`lockEndedAt`, and no new lock is admitted before `lockEndedAt + relockCooldownHours * 1 h`
+(`StepLock__RelockCooldown(allowedAt)`). It still prevents a same-transaction claim-and-relock, but no
+longer needs a public batch the user cannot see coming. Design and rationale:
+`docs/NudgeLock/relock-cooldown-plan.md`. The mainnet cutover deploys the cooldown gate (phStaging2:149),
+and `step-lock:set-relock-cooldown:*` tunes it. The original gap-rule text in this section is kept for
+history.
+
 **Still open.** Under Configuration Safety, none of these may default silently:
 
 | Parameter | Recommendation | Why |
 |---|---|---|
-| Public batch between locks | **On** | Without it a holder can claim and relock in one transaction and hold the discount indefinitely. With it, every lock is followed by at least one public batch. |
+| Public batch between locks (**superseded 2026-12-03** by the 1 h relock cooldown, see the amendment above) | **On** | Without it a holder can claim and relock in one transaction and hold the discount indefinitely. With it, every lock is followed by at least one public batch. |
 | `maxReservedSteps` starting value | 10 | Below `maxFreePerBatch` 50 for gas, and still a whale-sized batch. |
 | `maxPriceSpreadBps` | 10 | Covers mints between the live price read and `setPrice` in the same broadcast. |
 | Accepted indices | 1, 2, 3 (decided: WBTC index 5 never locks) | Equal prices plus the 2 bp self-equalisation make the choice neutral. Watch FLX: with 14 stakers, its APY moves ~30× more per burn than EYE's. |
