@@ -63,6 +63,7 @@
 // Updated 2026-11-28: NudgeStreamerV2, NudgeDiscountLockableBatchMinter, StepLockGate and UsdcToWbtcAccumulator added
 // as ZERO placeholders (story 141, step-lock) so the key-set matches ContractAddresses; the phStaging2:142 cutover
 // deploys them and its patcher fills them. NudgeDiscountBatchMinter keeps the old (frozen) minter; GatherWBTC kept.
+// Updated 2026-12-04: step-lock cutover (story 142) — NudgeStreamerV2 (minRestart(USDC)=1000000), NudgeDiscountLockableBatchMinter, StepLockGate, UsdcToWbtcAccumulator FILLED from progress.step-lock.1.json; NudgeDiscountBatchMinter (old, frozen + retired) and GatherWBTC (retired) kept.
 import { ContractAddresses } from './addresses';
 
 
@@ -235,10 +236,10 @@ export const mainnetAddresses: ContractAddresses = {
   // Story 141 (step-lock): zero placeholders until the phStaging2:142 mainnet cutover. The lockable
   // successor minter, its StepLockGate, the metered NudgeStreamerV2 it streams from, and the USDC
   // index-5 dispatcher. NudgeDiscountBatchMinter above stays the OLD minter (drained by buy-and-burn).
-  NudgeStreamerV2: "0x0000000000000000000000000000000000000000",
-  NudgeDiscountLockableBatchMinter: "0x0000000000000000000000000000000000000000",
-  StepLockGate: "0x0000000000000000000000000000000000000000",
-  UsdcToWbtcAccumulator: "0x0000000000000000000000000000000000000000",
+  NudgeStreamerV2: "0xF54fD70F4767d675FB7dBb932132465db23213bc",
+  NudgeDiscountLockableBatchMinter: "0x67Ea62610B035EdfA767a7d55a99432A48D6E50f",
+  StepLockGate: "0x469D20a316bE3Ff01EE01b590211392B07fd98fB",
+  UsdcToWbtcAccumulator: "0xFD40Bf58C125078062d8C16dbe078cddBcDE8cf6",
   // NudgeRatchet dispatcher + its mint-debt hook — not yet deployed on mainnet (story 068).
   // Zero placeholders so this file still satisfies the ContractAddresses interface once the
   // local deploy added these fields. Patch by hand when they ship to mainnet.
