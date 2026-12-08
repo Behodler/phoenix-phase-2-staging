@@ -50,7 +50,7 @@ interface IUniV3RouterSL {
 abstract contract StepLockMainnetBase is NudgeDiscountMainnetBase {
     // ---- book-checked (key names in comments) ----
     /// @dev Book `NudgeDiscountBatchMinter`: the nudge-discount minter this cutover freezes and retires (D5: its key
-    ///      keeps this address so `nudge-discount:buy-and-burn` with BUY_AND_BURN_MINTER=old can drain it).
+    ///      keeps this address so the story-142 buy-and-burn drain could reach it).
     address internal constant OLD_ND_MINTER = 0xD41235bC400BAEDD23aA416Db1F62c944981C42a;
     /// @dev Book `GatherWBTC`: the index-5 dispatcher replaced by `UsdcToWbtcAccumulator` (D5: key kept, retired).
     address internal constant GATHER_WBTC = 0xfd3775f2ccFB94b532B34B2B683e210bA4449880;

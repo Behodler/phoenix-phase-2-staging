@@ -198,18 +198,27 @@ test('confirm: exit 5 when RPC_MAINNET is unset and no stub is given', () => {
 // ------------------------------------------------------------------ quote helper (no RPC paths)
 
 test('quote: refuses the zero book entry before touching the RPC, printing nothing on STDOUT', () => {
-    // Story 142: the target is explicit. `lockable` is still the zero placeholder in the real book (RPC env removed).
-    const r = node(QUOTE, ['all', '50'], { BUY_AND_BURN_MINTER: 'lockable' });
+    // The helper always targets NudgeDiscountLockableBatchMinter; zero it in a scratch book (RPC env removed).
+    const s = scratch();
+    const book = s.copy(BOOK);
+    fs.writeFileSync(
+        book,
+        fs.readFileSync(book, 'utf8').replace(/(\n {2}NudgeDiscountLockableBatchMinter: )"0x[0-9a-fA-F]{40}"/, `$1"0x${'0'.repeat(40)}"`)
+    );
+    const r = node(QUOTE, ['all', '50', '--address-book', book]);
     assert.notEqual(r.status, 0);
     assert.equal(r.stdout, '');
-    assert.match(r.stderr, /zero placeholder/);
+    assert.match(r.stderr, /NudgeDiscountLockableBatchMinter in mainnet-addresses.ts is the zero placeholder/);
 });
 
-test('quote: BUY_AND_BURN_MINTER unset refuses (story 142: no default target)', () => {
-    const r = node(QUOTE, ['all', '50']);
-    assert.notEqual(r.status, 0);
-    assert.equal(r.stdout, '');
-    assert.match(r.stderr, /BUY_AND_BURN_MINTER must be 'old'/);
+test('quote: BUY_AND_BURN_MINTER is ignored - the target is always the lockable minter', () => {
+    for (const env of [{}, { BUY_AND_BURN_MINTER: 'old' }]) {
+        const r = node(QUOTE, ['all', '50'], env);
+        assert.notEqual(r.status, 0);
+        assert.equal(r.stdout, '');
+        assert.match(r.stderr, /minter : NudgeDiscountLockableBatchMinter 0x/);
+        assert.match(r.stderr, /RPC_MAINNET/);
+    }
 });
 
 test('quote: tolerance must be an integer 1..100; amount must be an integer or "all"', () => {
@@ -221,13 +230,7 @@ test('quote: tolerance must be an integer 1..100; amount must be an integer or "
 });
 
 test('quote: a non-zero book entry with no RPC configured fails closed', () => {
-    const s = scratch();
-    const book = s.copy(BOOK);
-    fs.writeFileSync(
-        book,
-        fs.readFileSync(book, 'utf8').replace(/(\n {2}NudgeDiscountBatchMinter: )"0x0{40}"/, `$1"${NEW}"`)
-    );
-    const r = node(QUOTE, ['all', '50', '--address-book', book], { BUY_AND_BURN_MINTER: 'old' });
+    const r = node(QUOTE, ['all', '50']);
     assert.notEqual(r.status, 0);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /RPC_MAINNET/);

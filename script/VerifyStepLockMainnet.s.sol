@@ -74,7 +74,7 @@ contract VerifyStepLockMainnet is StepLockMainnetBase {
             console.log("*****************************************************************");
             console.log("* INCOMPLETE: stage awaiting_drain - the old minter is frozen     *");
             console.log("* but NOT retired. Drain it, then re-run step-lock:broadcast:     *");
-            console.log("*   BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:broadcast");
+            console.log("*   (buy-and-burn on the old minter; that key is lockable-only since 2026-12-05)");
             console.log("*   npm run step-lock:broadcast                                   *");
             console.log("*****************************************************************");
             return;

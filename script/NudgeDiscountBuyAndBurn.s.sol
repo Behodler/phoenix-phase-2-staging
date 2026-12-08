@@ -17,15 +17,15 @@ import {NudgeDiscountMainnetBase} from "./helpers/NudgeDiscountMainnetBase.sol";
  *         WHY DEFERRED. A swap inside a user's `batchMint` could be sandwiched, so the buy is an authorised admin step
  *         with an off-chain floor (the MEV rule of docs/NFT/UniV2PriceTilting.md, mirroring `UniPoolerV2.pool`).
  *
- *         WHICH MINTER (story 142: explicit, no default). `BUY_AND_BURN_MINTER` must be set:
- *           `old`      -> book `NudgeDiscountBatchMinter` (0xD412, the minter the step-lock cutover freezes; its
- *                         reserve is drained this way between the two step-lock broadcast runs),
- *           `lockable` -> book `NudgeDiscountLockableBatchMinter` (the step-lock successor, once patched).
- *         Unset or any other value refuses, naming both (CLAUDE.md "Configuration Safety": a forgotten flag must fail
- *         loudly, never buy on the wrong contract). Refuses the ZERO placeholder, i.e. before that minter is patched.
- *         Both minters share the `buyAndBurn` ABI and every getter read below, so one script serves both. Requires the minter's router and
- *         pair/phUSD to equal the book, its PSM and sUSDS to equal the pinned constants (no book key for the PSM), its
- *         nftStaker to equal the book, and OWNER to be an authorised buyer under the live `authVersion`.
+ *         WHICH MINTER. Always book `NudgeDiscountLockableBatchMinter`, the step-lock successor. Story 142 briefly
+ *         took a `BUY_AND_BURN_MINTER=old|lockable` switch so the frozen 0xD412 minter could be drained between the two
+ *         step-lock runs; that drain is done (its `pendingBuyUSDC` is 0) and the cutover is complete, so the switch was
+ *         removed (2026-12-05) and there is no longer any way to aim this script at the old minter. Refuses the ZERO
+ *         placeholder and a book address with no code.
+ *         The lockable minter shares the `buyAndBurn` ABI and every getter read below with BatchNFTMinterNudgeDiscount.
+ *         Requires the minter's router and pair/phUSD to equal the book, its PSM and sUSDS to equal the pinned
+ *         constants (no book key for the PSM), its nftStaker to equal the book, and OWNER to be an authorised buyer
+ *         under the live `authVersion`.
  *
  *         INPUTS (all REQUIRED; CLAUDE.md "Configuration Safety"):
  *           USDC_IN_WEI        USDC (6dp) to spend; non-zero and <= pendingBuyUSDC
@@ -185,24 +185,16 @@ contract NudgeDiscountBuyAndBurn is NudgeDiscountMainnetBase {
         );
     }
 
-    string internal constant BUY_TARGET_REFUSAL =
-        "input: BUY_AND_BURN_MINTER must be 'old' (book NudgeDiscountBatchMinter) or 'lockable' (book NudgeDiscountLockableBatchMinter) - no default";
-
-    /// @notice Book key for an explicit `BUY_AND_BURN_MINTER` value (story 142). Refuses unset / unknown values.
-    function _bookKeyForTarget(string memory target) internal pure returns (string memory) {
-        bytes32 h = keccak256(bytes(target));
-        if (h == keccak256("old")) return "NudgeDiscountBatchMinter";
-        if (h == keccak256("lockable")) return "NudgeDiscountLockableBatchMinter";
-        revert(BUY_TARGET_REFUSAL);
-    }
+    /// @dev The only minter this script buys on (book key).
+    string internal constant MINTER_BOOK_KEY = "NudgeDiscountLockableBatchMinter";
 
     /// @dev The ONE resolver of the minter. `virtual` so a fork harness can point it at a fork-deployed minter.
     function _resolveMinter() internal view virtual returns (address m) {
-        return _resolveMinterFor(_buyTargetFromEnv());
+        return _resolveMinterFromBook(MINTER_BOOK_KEY);
     }
 
-    function _resolveMinterFor(string memory target) internal view returns (address m) {
-        string memory key = _bookKeyForTarget(target);
+    /// @dev Reads `key` from the address book; refuses a missing key, the zero placeholder and an address with no code.
+    function _resolveMinterFromBook(string memory key) internal view returns (address m) {
         string memory book = _book();
         require(
             vm.indexOf(book, string.concat("\n  ", key, ": \"")) != type(uint256).max,
@@ -216,12 +208,7 @@ contract NudgeDiscountBuyAndBurn is NudgeDiscountMainnetBase {
             )
         );
         require(m.code.length > 0, string.concat("preflight: ", key, " has no code"));
-        console.log(string.concat("  BUY_AND_BURN_MINTER : ", target, " -> ", key), m);
-    }
-
-    /// @dev The ONE reader of BUY_AND_BURN_MINTER. `virtual` for fork harnesses (vm.setEnv is process-wide).
-    function _buyTargetFromEnv() internal view virtual returns (string memory) {
-        return vm.envOr("BUY_AND_BURN_MINTER", string(""));
+        console.log(string.concat("  minter : ", key), m);
     }
 
     /// @dev The ONE reader of USDC_IN_WEI / MIN_PHUSD_OUT_WEI / DEADLINE_SECS. `virtual` for fork harnesses.

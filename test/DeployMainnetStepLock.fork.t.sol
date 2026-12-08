@@ -142,11 +142,11 @@ contract DeployMainnetStepLockForkTest is Test {
         vm.writeJson('"0xstub"', path, ".cutover.enableTx");
     }
 
-    /// @dev The human's drain, as `nudge-discount:buy-and-burn:broadcast` with BUY_AND_BURN_MINTER=old would send it
-    ///      (the OWNER-prank mode: a forge test cannot sign with the Ledger).
+    /// @dev The human's drain, as the story-142 `BUY_AND_BURN_MINTER=old` buy-and-burn sent it (the switch is now
+    ///      removed; the harness injects the old book key). OWNER-prank mode: a forge test cannot sign with the Ledger.
     function _humanDrain() internal returns (uint256 out) {
-        BuyAndBurnTargetHarness b = new BuyAndBurnTargetHarness("old", true);
-        assertEq(b.resolved(), OLD_ND, "BUY_AND_BURN_MINTER=old resolves the book's NudgeDiscountBatchMinter");
+        BuyAndBurnTargetHarness b = new BuyAndBurnTargetHarness("NudgeDiscountBatchMinter", true);
+        assertEq(b.resolved(), OLD_ND, "the old book key resolves the book's NudgeDiscountBatchMinter");
         uint256 usdcIn = BatchNFTMinterNudgeDiscount(OLD_ND).pendingBuyUSDC();
         uint256 q = b.quote(OLD_ND, usdcIn);
         b.setInputs(usdcIn, (q * 9950) / 10000);
@@ -475,7 +475,7 @@ contract DeployMainnetStepLockForkTest is Test {
         vm.removeFile(path);
     }
 
-    /// @dev A public batch reserves pot USDC on the lockable; BUY_AND_BURN_MINTER=lockable then buys with it.
+    /// @dev A public batch reserves pot USDC on the lockable; the production buy-and-burn then buys with it.
     function _buyAndBurnLockable(BatchNFTMinterNudgeDiscountLockable m) internal {
         vm.warp(vm.getBlockTimestamp() + 61 days);
         address batcher = makeAddr("story142-test-batcher");
@@ -493,22 +493,9 @@ contract DeployMainnetStepLockForkTest is Test {
         uint256 reserve = m.pendingBuyUSDC();
         assertGt(reserve, 0, "batch reserved pot USDC");
 
-        BuyAndBurnTargetHarness unset = new BuyAndBurnTargetHarness("", false);
-        vm.expectRevert(
-            bytes(
-                "input: BUY_AND_BURN_MINTER must be 'old' (book NudgeDiscountBatchMinter) or 'lockable' (book NudgeDiscountLockableBatchMinter) - no default"
-            )
-        );
-        unset.resolved();
-        BuyAndBurnTargetHarness bogus = new BuyAndBurnTargetHarness("new", false);
-        vm.expectRevert();
-        bogus.resolved();
-
-        BuyAndBurnTargetHarness lk = new BuyAndBurnTargetHarness("lockable", true);
-        vm.expectRevert(); // the real book still has the zero placeholder
-        lk.resolved();
+        BuyAndBurnTargetHarness lk = new BuyAndBurnTargetHarness("NudgeDiscountLockableBatchMinter", true);
         lk.setLockableBooked(address(m));
-        assertEq(lk.resolved(), address(m), "BUY_AND_BURN_MINTER=lockable resolves the lockable minter");
+        assertEq(lk.resolved(), address(m), "the lockable key resolves the (fork-deployed) lockable minter");
         uint256 q = lk.quote(address(m), reserve);
         lk.setInputs(reserve, (q * 9950) / 10000);
         uint256 ownerPh = IERC20(PHUSD).balanceOf(OWNER);

@@ -235,17 +235,18 @@ contract VerifyStepLockHarness is VerifyStepLockMainnet {
     }
 }
 
-/// @dev The buy-and-burn script with an injected BUY_AND_BURN_MINTER value, injected inputs, and the real resolver
-///      over the real book (optionally with the lockable key filled in, as the step-lock patcher would).
+/// @dev The buy-and-burn script resolving an injected book key over the real book (the production script always uses
+///      NudgeDiscountLockableBatchMinter; the step-lock drain rehearsal needs the old NudgeDiscountBatchMinter key),
+///      with injected inputs and optionally the lockable key filled in, as the step-lock patcher would.
 contract BuyAndBurnTargetHarness is NudgeDiscountBuyAndBurn {
-    string internal target;
+    string internal bookKey;
     uint256 internal usdcIn;
     uint256 internal minOut;
     bool internal immutable preview;
     address internal lockableBooked;
 
-    constructor(string memory target_, bool preview_) {
-        target = target_;
+    constructor(string memory bookKey_, bool preview_) {
+        bookKey = bookKey_;
         preview = preview_;
     }
 
@@ -266,17 +267,12 @@ contract BuyAndBurnTargetHarness is NudgeDiscountBuyAndBurn {
         return _quoteRoute(BatchNFTMinterNudgeDiscount(m), usdcIn_);
     }
 
-    function _buyTargetFromEnv() internal view override returns (string memory) {
-        return target;
-    }
-
-    /// @dev The real resolver, except that `lockable` may be pointed at a fork-deployed minter (the patched book).
+    /// @dev The real book reader, except that the lockable key may be pointed at a fork-deployed minter (the patched book).
     function _resolveMinter() internal view override returns (address m) {
-        if (lockableBooked != address(0) && keccak256(bytes(target)) == keccak256("lockable")) {
-            _bookKeyForTarget(target); // still validates the value
+        if (lockableBooked != address(0) && keccak256(bytes(bookKey)) == keccak256(bytes(MINTER_BOOK_KEY))) {
             return lockableBooked;
         }
-        return super._resolveMinter();
+        return _resolveMinterFromBook(bookKey);
     }
 
     function _inputsFromEnv() internal view override returns (uint256, uint256, uint256) {

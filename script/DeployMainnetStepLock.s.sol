@@ -63,7 +63,8 @@ interface IDonorStreamerSL {
  *      `old.pause()`. `PauserV2.unregister` is unconditional and `pause()` skips non-registrants, so no intermediate
  *      state can brick the global pause.
  *   2. NOT IN THIS SCRIPT: the human drains the old reserve (`pendingBuyUSDC`) between runs with
- *      `BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:broadcast` (`buyAndBurn` is not pause-gated).
+ *      `nudge-discount:buy-and-burn:broadcast` (`buyAndBurn` is not pause-gated). Story 142 aimed it with
+ *      `BUY_AND_BURN_MINTER=old`; that switch was removed 2026-12-05 after the drain, so the key is lockable-only now.
  *   3. Deploy NudgeStreamerV2, `setMinRestart(USDC, 1e6)` (== SWEEP_FLOOR_USDC); deploy the lockable minter and mirror
  *      the live config (discount 50, burn 100, cap/perPoint 50/3, maxBoost 0, whitelist USDC/phUSD/Kendu, NFTStaker,
  *      hook, PSM, sUSDS, route, OWNER as buyer); PauserV2 `setPauser` then `register`; streams USDC/phUSD/Kendu 30 d
@@ -231,7 +232,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
             _requireStepLockState(a, false, equalisedThisRun);
             console.log("\n*** STOPPED at step 11: the old minter's reserve is not drained. ***");
             console.log("    pendingBuyUSDC:", BatchNFTMinterNudgeDiscount(OLD_ND_MINTER).pendingBuyUSDC());
-            console.log("    Next: BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:broadcast,");
+            console.log("    Next: drain the old minter (the buy-and-burn key is lockable-only since 2026-12-05),");
             console.log("    then npm run step-lock:broadcast again (it resumes and sends only step 11).");
         } else {
             _requireStepLockState(a, true, equalisedThisRun);
@@ -1046,7 +1047,7 @@ contract DeployMainnetStepLock is StepLockMainnetBase {
         pending = old.pendingBuyUSDC();
         if (pending > 0) {
             stoppedAwaitingDrain = true;
-            console.log("11. REFUSED: old.pendingBuyUSDC() > 0 - drain it (BUY_AND_BURN_MINTER=old) and re-run");
+            console.log("11. REFUSED: old.pendingBuyUSDC() > 0 - drain it and re-run");
             return;
         }
         // A drain leaves no unreserved balance behind on a frozen minter, but sweep anything that did land.

@@ -23,12 +23,10 @@
  * The same maths runs on-chain in NudgeDiscountMainnetBase._quoteRoute, and the forge script requires the floor to lie
  * in [quote * 0.99, quote].
  *
- * WHICH MINTER (story 142: explicit, no default). Env `BUY_AND_BURN_MINTER` must be `old` (book
- * `NudgeDiscountBatchMinter`, the nudge-discount minter the step-lock cutover freezes; drained between its two runs) or
- * `lockable` (book `NudgeDiscountLockableBatchMinter`, the step-lock successor). Unset or anything else refuses BEFORE
- * touching the RPC, naming both values. The forge script reads the same variable and resolves the same key, so the
- * quote and the buy always target one minter. While the chosen key is still the zero placeholder the helper refuses
- * BEFORE touching the RPC.
+ * WHICH MINTER. Always book `NudgeDiscountLockableBatchMinter`, the same key NudgeDiscountBuyAndBurn.s.sol resolves,
+ * so the quote and the buy target one minter. The story-142 `BUY_AND_BURN_MINTER=old|lockable` switch was removed on
+ * 2026-12-05 once the old 0xD412 minter was drained and the step-lock cutover completed. While the key is the zero
+ * placeholder the helper refuses BEFORE touching the RPC.
  *
  * USAGE
  *   node scripts/quote-nudge-discount-buy-and-burn.js <USDC_IN_WEI|all> [TOLERANCE_BPS] [--address-book <path>]
@@ -36,7 +34,7 @@
  *     TOLERANCE_BPS  integer 1..100 (default 50). Capped at 100 = NudgeDiscountBuyAndBurn.s.sol's MAX_TOLERANCE_BPS.
  *     --address-book REHEARSAL ONLY: read the minter from another copy of the book (a fork rehearsal against a
  *                    fork-deployed minter). Production runs never pass it.
- *   Env: BUY_AND_BURN_MINTER=old|lockable required; RPC_MAINNET (or MAINNET_RPC_URL) required.
+ *   Env: RPC_MAINNET (or MAINNET_RPC_URL) required.
  *
  * STDOUT carries ONLY the two `export` lines. Diagnostics go to STDERR. On any failure (zero book entry, RPC, cast
  * missing, a zero quote) it prints NOTHING to STDOUT and exits non-zero.
@@ -53,7 +51,7 @@ const DEFAULT_TOLERANCE_BPS = 50n;
 const MAX_TOLERANCE_BPS = 100n; // NudgeDiscountBuyAndBurn.s.sol MAX_TOLERANCE_BPS
 
 const TAG = '[quote-nudge-discount-buy-and-burn]';
-const TARGET_KEYS = { old: 'NudgeDiscountBatchMinter', lockable: 'NudgeDiscountLockableBatchMinter' };
+const MINTER_KEY = 'NudgeDiscountLockableBatchMinter';
 
 function fail(msg, code = 1) {
     console.error(`${TAG} ERROR: ${msg}`);
@@ -123,19 +121,12 @@ function parseArgs(argv) {
 function main() {
     const { amount, tol, book } = parseArgs(process.argv.slice(2));
 
-    const target = process.env.BUY_AND_BURN_MINTER || '';
-    const key = TARGET_KEYS[target];
-    if (!key) {
-        fail(
-            `BUY_AND_BURN_MINTER must be 'old' (book NudgeDiscountBatchMinter) or 'lockable' ` +
-                `(book NudgeDiscountLockableBatchMinter) - no default; got "${target}"`
-        );
-    }
+    const key = MINTER_KEY;
     const minter = bookAddress(book, key);
     if (minter.toLowerCase() === ZERO) {
         fail(`${key} in mainnet-addresses.ts is the zero placeholder - its cutover has not been run/patched yet. Nothing to quote.`);
     }
-    log(`BUY_AND_BURN_MINTER : ${target} -> ${key}`);
+    log(`minter : ${key} ${minter}`);
 
     const rpc = process.env.RPC_MAINNET || process.env.MAINNET_RPC_URL;
     if (!rpc) fail('RPC_MAINNET (or MAINNET_RPC_URL) is not set');

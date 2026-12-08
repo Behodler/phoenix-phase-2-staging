@@ -160,16 +160,13 @@ contract NudgeDiscountBuyAndBurnForkTest is Test {
         h.run();
     }
 
-    function test_fork_refuses_zeroBookPlaceholder() public {
+    /// @dev The production resolver reads the real book's NudgeDiscountLockableBatchMinter, which was deployed after
+    ///      FORK_BLOCK, so at this block it has no code and the script refuses before any transaction.
+    function test_fork_productionResolver_targetsLockable_refusesWithoutCode() public {
         if (!forked) vm.skip(true);
         BuyAndBurnHarness h = new BuyAndBurnHarness(address(0), true); // production resolver: the real book
         h.setInputs(1, 1);
-        // Story 142: the production resolver first requires an explicit BUY_AND_BURN_MINTER (the harness pins it unset).
-        vm.expectRevert(
-            bytes(
-                "input: BUY_AND_BURN_MINTER must be 'old' (book NudgeDiscountBatchMinter) or 'lockable' (book NudgeDiscountLockableBatchMinter) - no default"
-            )
-        );
+        vm.expectRevert(bytes("preflight: NudgeDiscountLockableBatchMinter has no code"));
         h.run();
     }
 }

@@ -243,34 +243,17 @@ test('confirm: exit 5 without code; exit 4 on a receipts/progress mismatch; exit
     assert.equal(r.status, 5, 'RPC_MAINNET unset and no stub');
 });
 
-// ------------------------------------------------------------------ quote helper: BUY_AND_BURN_MINTER
+// ------------------------------------------------------------------ quote helper: lockable-only target
 
-test('quote: BUY_AND_BURN_MINTER unset or unknown refuses before the RPC, naming both values', () => {
-    for (const env of [{}, { BUY_AND_BURN_MINTER: 'new' }, { BUY_AND_BURN_MINTER: '' }]) {
+test('quote: always resolves NudgeDiscountLockableBatchMinter, whatever BUY_AND_BURN_MINTER says', () => {
+    for (const env of [{}, { BUY_AND_BURN_MINTER: 'old' }, { BUY_AND_BURN_MINTER: 'new' }]) {
         const r = node(QUOTE, ['all', '50'], env);
         assert.notEqual(r.status, 0);
         assert.equal(r.stdout, '');
-        assert.match(r.stderr, /BUY_AND_BURN_MINTER must be 'old' \(book NudgeDiscountBatchMinter\) or 'lockable' \(book NudgeDiscountLockableBatchMinter\)/);
+        assert.match(r.stderr, /minter : NudgeDiscountLockableBatchMinter 0x[0-9a-fA-F]{40}/);
+        assert.doesNotMatch(r.stderr, /NudgeDiscountBatchMinter /);
+        assert.match(r.stderr, /RPC_MAINNET/);
     }
-});
-
-test('quote: lockable resolves NudgeDiscountLockableBatchMinter (zero placeholder until patched); old resolves the old minter', () => {
-    let r = node(QUOTE, ['all', '50'], { BUY_AND_BURN_MINTER: 'lockable' });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /NudgeDiscountLockableBatchMinter in mainnet-addresses.ts is the zero placeholder/);
-    // old: the real book holds 0xD412 (non-zero), so it gets past the book and fails closed on the missing RPC.
-    r = node(QUOTE, ['all', '50'], { BUY_AND_BURN_MINTER: 'old' });
-    assert.notEqual(r.status, 0);
-    assert.equal(r.stdout, '');
-    assert.match(r.stderr, /BUY_AND_BURN_MINTER : old -> NudgeDiscountBatchMinter/);
-    assert.match(r.stderr, /RPC_MAINNET/);
-    // lockable on a patched scratch book: resolved, then RPC refusal.
-    const s = scratch();
-    const book = s.copy(BOOK);
-    fs.writeFileSync(book, fs.readFileSync(book, 'utf8').replace(/(\n {2}NudgeDiscountLockableBatchMinter: )"0x0{40}"/, `$1"${A.NudgeDiscountLockableBatchMinter}"`));
-    r = node(QUOTE, ['all', '50', '--address-book', book], { BUY_AND_BURN_MINTER: 'lockable' });
-    assert.match(r.stderr, /lockable -> NudgeDiscountLockableBatchMinter/);
-    assert.match(r.stderr, /RPC_MAINNET/);
 });
 
 // ------------------------------------------------------------------ npm keys (stub node / forge / npm on PATH)
@@ -284,7 +267,7 @@ function runKeyWithStubs(key, env = {}) {
     for (const bin of ['node', 'forge', 'npm']) {
         fs.writeFileSync(
             path.join(dir, bin),
-            `#!/bin/sh\necho "${bin} BUY_AND_BURN_MINTER=$BUY_AND_BURN_MINTER STEP_LOCK_BROADCAST=$STEP_LOCK_BROADCAST PREVIEW_MODE=$PREVIEW_MODE $*" >> "${log}"\n` +
+            `#!/bin/sh\necho "${bin} STEP_LOCK_BROADCAST=$STEP_LOCK_BROADCAST PREVIEW_MODE=$PREVIEW_MODE $*" >> "${log}"\n` +
                 (bin === 'node' ? 'case "$1" in scripts/quote-nudge-discount-buy-and-burn.js) echo "export USDC_IN_WEI=1"; echo "export MIN_PHUSD_OUT_WEI=1";; esac\n' : '') +
                 'exit 0\n',
             { mode: 0o755 }
@@ -330,11 +313,22 @@ test('step-lock:verify: read-only forge script, no --broadcast / --sender', () =
 });
 
 for (const key of ['nudge-discount:buy-and-burn:preview', 'nudge-discount:buy-and-burn:broadcast']) {
-    test(`${key}: BUY_AND_BURN_MINTER reaches both the quote and forge unchanged`, () => {
-        const { r, calls } = runKeyWithStubs(key, { BUY_AND_BURN_MINTER: 'old' });
+    test(`${key}: runs the quote helper, then forge`, () => {
+        const { r, calls } = runKeyWithStubs(key);
         assert.equal(r.status, 0, r.stderr);
-        assert.match(calls[0], /^node BUY_AND_BURN_MINTER=old .*quote-nudge-discount-buy-and-burn\.js/);
-        assert.match(calls[1], /^forge BUY_AND_BURN_MINTER=old /);
+        assert.match(calls[0], /^node .*quote-nudge-discount-buy-and-burn\.js/);
+        assert.match(calls[1], /^forge .*NudgeDiscountBuyAndBurn\.s\.sol:NudgeDiscountBuyAndBurn/);
+    });
+}
+
+for (const [key, sub] of [['pool-and-buyback:preview', 'preview'], ['pool-and-buyback:broadcast', 'broadcast']]) {
+    test(`${key}: chains pool -> buy-and-burn -> multipool with no BUY_AND_BURN_MINTER guard`, () => {
+        const { r, calls } = runKeyWithStubs(key);
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(
+            calls.map((c) => c.replace(/^npm .* run /, '')),
+            [`unipooler:pool:quoted:${sub}`, `nudge-discount:buy-and-burn:${sub}`, `uniboost:multipool:${sub}`]
+        );
     });
 }
 

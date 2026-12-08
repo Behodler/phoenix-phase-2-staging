@@ -96,6 +96,10 @@ NFTMinterV2 minter right, but it cannot batch while it is paused.
 
 ## Drain (between the runs)
 
+> **Historical (2026-12-05).** The cutover is complete and 0xD412 is drained. `BUY_AND_BURN_MINTER` has since been
+> removed: `nudge-discount:buy-and-burn` now always targets `NudgeDiscountLockableBatchMinter`, so the commands below
+> no longer reach the old minter.
+
 ```bash
 BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:preview
 BUY_AND_BURN_MINTER=old npm run nudge-discount:buy-and-burn:broadcast
@@ -153,7 +157,7 @@ How users get refunds: after an early claim (or your `clearLock()` of a live loc
 non-zero. The holder calls `gate.withdraw([ids])` from their own wallet to collect. Nobody else can withdraw for them,
 and the gate never sends refunds by itself. A lapsed lock has nothing to refund.
 
-- Later buys on the new minter: `BUY_AND_BURN_MINTER=lockable npm run nudge-discount:buy-and-burn:broadcast`.
+- Later buys on the new minter: `npm run nudge-discount:buy-and-burn:broadcast` (always the lockable minter).
 - The UI's mainnet address swap is manual (no story).
 - The accumulator's `treasuryRecipient` is unset on purpose. Until the owner sets it to a contract or multisig (never
   the owner EOA), no WBTC can leave the accumulator. The weekly WBTC buy uses phStaging2:143's `wbtc-accumulator:buy` keys.

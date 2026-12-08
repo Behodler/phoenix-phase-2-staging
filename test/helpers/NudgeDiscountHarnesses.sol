@@ -229,11 +229,6 @@ contract BuyAndBurnHarness is NudgeDiscountBuyAndBurn {
         return (usdcIn, minOut, 1800);
     }
 
-    /// @dev Story 142: pinned unset (never the process-wide env), so the production resolver refuses deterministically.
-    function _buyTargetFromEnv() internal pure override returns (string memory) {
-        return "";
-    }
-
     function _sender() internal view override returns (address) {
         return sender;
     }
