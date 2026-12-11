@@ -364,8 +364,8 @@ already paused reverts `EnforcedPause`, and one whose `pauser()` is no longer th
 way the circuit breaker is bricked for every live contract. A dead contract left registered is a latent outage of
 the protocol's emergency stop.
 
-**Required order** (the established pattern in `FreezeStableStakerV2ForCutover.s.sol` and the StableStaker V1 /
-autoDOLA retirements in `VerifyStableStakerV2Cutover.s.sol`):
+**Required order** (the established pattern in `script/archives/FreezeStableStakerV2ForCutover.s.sol` and the StableStaker V1 /
+autoDOLA retirements in `script/archives/VerifyStableStakerV2Cutover.s.sol`):
 
 1. `old.setPauser(OWNER)`. `Pauser.unregister` reverts while `old.pauser()` is still the Pauser.
 2. `Pauser.unregister(old)` on the Pauser that `old` was registered with. Several Pausers may exist across the
