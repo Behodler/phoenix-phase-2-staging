@@ -1,4 +1,4 @@
-// Generated from local.json on 2026-12-03T23:52:48.144Z
+// Generated from local.json on 2026-12-17T01:23:46.811Z
 // Chain ID: 31337 (anvil)
 
 import { ContractAddresses } from './addresses';
@@ -60,6 +60,7 @@ export const anvilAddresses: ContractAddresses = {
   Antimatter: "0x8bEe2037448F096900Fd9affc427d38aE6CC0350",
   StableStakerV2: "0xcC4c41415fc68B2fBf70102742A83cDe435e0Ca7",
   ViewRouter: "0x90b97E83e22AFa2e6A96b3549A0E495D5Bae61aF",
+  UniswapV3QuoterV2: "0xe044814c9eD1e6442Af956a817c161192cBaE98F",
   UniswapHelper: "0xeC1BB74f5799811c0c1Bff94Ef76Fb40abccbE4a",
   AntimatterPoolSeeder: "0xD1760AA0FCD9e64bA4ea43399Ad789CFd63C7809",
   AntimatterSusdsPair: "0xbE9f6E78FF3F4272d38E423C606e5dB952c7065e",
@@ -71,6 +72,8 @@ export const anvilAddresses: ContractAddresses = {
   NudgeDiscountLockableBatchMinter: "0xc4Fe39a1588807CfF8d8897050c39F065eBAb0B8",
   StepLockGate: "0xA4aE77554847958aC0854f06601267c9F9C75dfD",
   UsdcToWbtcAccumulator: "0xf274De14171Ab928A5Ec19928cE35FaD91a42B64",
+  MultiPoolerV2: "0x9abb5861e3a1eDF19C51F8Ac74A81782e94F8FdC",
+  WbtcBatchNFTMinter: "0x0B32a3F8f5b7E5d315b9E52E640a49A89d89c820",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 

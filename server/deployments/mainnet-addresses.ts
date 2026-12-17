@@ -64,6 +64,9 @@
 // as ZERO placeholders (story 141, step-lock) so the key-set matches ContractAddresses; the phStaging2:142 cutover
 // deploys them and its patcher fills them. NudgeDiscountBatchMinter keeps the old (frozen) minter; GatherWBTC kept.
 // Updated 2026-12-04: step-lock cutover (story 142) — NudgeStreamerV2 (minRestart(USDC)=1000000), NudgeDiscountLockableBatchMinter, StepLockGate, UsdcToWbtcAccumulator FILLED from progress.step-lock.1.json; NudgeDiscountBatchMinter (old, frozen + retired) and GatherWBTC (retired) kept.
+// Updated 2026-12-17: MultiPoolerV2 and WbtcBatchNFTMinter added as ZERO placeholders (story 150, btc-batch-multipool)
+// so the key-set matches ContractAddresses; the phStaging2:151 cutover deploys them and its patcher fills them.
+// UniswapV3QuoterV2 added with the real Uniswap V3 QuoterV2 (0x61fF...B21e, same as WbtcAccumulatorBuy.s.sol).
 import { ContractAddresses } from './addresses';
 
 
@@ -169,6 +172,9 @@ export const mainnetAddresses: ContractAddresses = {
   EyeBatchNFTMinter: "0xbbe6c8d4b31e1507376b7c34b4a82c48158f2811",
   ScxBatchNFTMinter: "0x2a1a8fd7ba06a6d1b91385a3c56d2f2cd261e4d4",
   FlxBatchNFTMinter: "0x4695fd1067fb402dcd4551d5c87b84021bed0629",
+  // Story 150: nudgeless BatchNFTMinter for Bitcoin Buildup (NFTMinter index 5, UsdcToWbtcAccumulator; paid in
+  // USDC, named after the NFT's WBTC prefix for UI symmetry). ZERO placeholder until phStaging2:151's patcher.
+  WbtcBatchNFTMinter: "0x0000000000000000000000000000000000000000",
   // Story 103 (Balancexit Stage 2): the UniPoolerV2 index-4 cutover. `UniPooler` is the live
   // index-4 dispatcher and `PhusdSusdsPair` the phUSD/sUSDS UniV2 pair it zaps into, both
   // patched from progress.unipooler-cutover.1.json by patch-mainnet-addresses-unipooler-cutover.js.
@@ -200,6 +206,11 @@ export const mainnetAddresses: ContractAddresses = {
   NFTBonfire: "0xE5983721f009AB57d464e611C9A06B148cEC3Acc",
   GatherWBTC: "0xfd3775f2ccfb94b532b34b2b683e210ba4449880",
   MultiPooler: "0xd1E5774159381915f5579dFd68507E2614f67b51",
+  // Story 150 (btc-batch-multipool): MultiPoolerV2 pools the three Uniboosts AND runs the Bitcoin Buildup
+  // accumulator's USDC -> WBTC buy in one tx. ZERO placeholder until the human broadcasts phStaging2:151,
+  // whose patcher fills it (and retires MultiPooler above, which keeps its key). uniboost:multipool:*
+  // refuses to run while this is zero.
+  MultiPoolerV2: "0x0000000000000000000000000000000000000000",
   // View contracts
   // Story 078: ViewRouter is now the ONLY view-related key. Every page is resolved with
   // `ViewRouter.pages(keccak256("<page>"))` — "deposit", "mint", … — not from this file.
@@ -240,6 +251,9 @@ export const mainnetAddresses: ContractAddresses = {
   NudgeDiscountLockableBatchMinter: "0x67Ea62610B035EdfA767a7d55a99432A48D6E50f",
   StepLockGate: "0x469D20a316bE3Ff01EE01b590211392B07fd98fB",
   UsdcToWbtcAccumulator: "0xFD40Bf58C125078062d8C16dbe078cddBcDE8cf6",
+  // Story 150: Uniswap's own V3 QuoterV2 (not ours; never deployed by this repo). Booked so phlimbo-ui can preview
+  // the Bitcoin Buildup buy without hardcoding it, and read by uniboost:multipool for the BTC row's floor.
+  UniswapV3QuoterV2: "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
   // NudgeRatchet dispatcher + its mint-debt hook — not yet deployed on mainnet (story 068).
   // Zero placeholders so this file still satisfies the ContractAddresses interface once the
   // local deploy added these fields. Patch by hand when they ship to mainnet.

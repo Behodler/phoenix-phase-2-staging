@@ -2,7 +2,7 @@
   "chainId": 11155111,
   "networkName": "sepolia",
   "deploymentStatus": "completed",
-  "extractedAt": "2026-11-28T13:11:36.994Z",
+  "extractedAt": "2026-12-17T01:23:46.931Z",
   "contracts": {
     "PhUSD": {
       "address": "0x232b6B53e6B763d7E294e9398858C487ae8f9e1f",
@@ -396,6 +396,13 @@
       "deployGas": 713934,
       "configGas": 0
     },
+    "UniswapV3QuoterV2": {
+      "address": "0xeDEf9B406949dbe39aa6Bfc2C878Ab0404b685AA",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
     "UniswapHelper": {
       "address": "0x2a01A29e23ba7b3BE40DeFa093EF98fCCEc12170",
       "deployed": true,
@@ -467,6 +474,20 @@
       "configGas": 0
     },
     "UsdcToWbtcAccumulator": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "MultiPoolerV2": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "deployed": false,
+      "configured": false,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "WbtcBatchNFTMinter": {
       "address": "0x0000000000000000000000000000000000000000",
       "deployed": false,
       "configured": false,

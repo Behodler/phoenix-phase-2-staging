@@ -1,4 +1,4 @@
-// Generated from sepolia.json on 2026-11-28T13:11:37.090Z
+// Generated from sepolia.json on 2026-12-17T01:23:47.060Z
 // Chain ID: 11155111 (sepolia)
 
 import { ContractAddresses } from './addresses';
@@ -60,6 +60,7 @@ export const sepoliaAddresses: ContractAddresses = {
   Antimatter: "0x2bDB277d846AA6105cb664DC5b698a484f60e70a",
   StableStakerV2: "0x29000Bd0D2545e391D579bd7827ECb047fb54745",
   ViewRouter: "0xF0192dB3277C4A81Fb65c47cd730274Bec183cB1",
+  UniswapV3QuoterV2: "0xeDEf9B406949dbe39aa6Bfc2C878Ab0404b685AA",
   UniswapHelper: "0x2a01A29e23ba7b3BE40DeFa093EF98fCCEc12170",
   AntimatterPoolSeeder: "0x608f09dda9346A7Ae20c8fb2892d8d87748878D5",
   AntimatterSusdsPair: "0x45eDeD2893ef4A6657Bf1560c61884170f847395",
@@ -71,6 +72,8 @@ export const sepoliaAddresses: ContractAddresses = {
   NudgeDiscountLockableBatchMinter: "0x0000000000000000000000000000000000000000",
   StepLockGate: "0x0000000000000000000000000000000000000000",
   UsdcToWbtcAccumulator: "0x0000000000000000000000000000000000000000",
+  MultiPoolerV2: "0x0000000000000000000000000000000000000000",
+  WbtcBatchNFTMinter: "0x0000000000000000000000000000000000000000",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 

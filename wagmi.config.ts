@@ -74,6 +74,9 @@ export default defineConfig({
         // (key `UsdcToWbtcAccumulator`). Keeps the USDC; an authorised buyer later swaps it for WBTC.
         'UsdcToWbtcAccumulator.sol/UsdcToWbtcAccumulator.json',
         'MultiPooler.sol/MultiPooler.json',
+        // Story 150 (btc-batch-multipool, yield-claim-nft:057): the successor batch forwarder (key `MultiPoolerV2`).
+        // execute(PoolCall[] pools, BuyCall[] buys) pools the Uniboosts, then runs UsdcToWbtcAccumulator.buy rows.
+        'MultiPoolerV2.sol/MultiPoolerV2.json',
 
         // Dispatchers (yield-claim-nft story-040/043)
         'NudgeRatchet.sol/NudgeRatchet.json',

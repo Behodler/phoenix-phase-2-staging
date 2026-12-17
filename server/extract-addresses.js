@@ -160,10 +160,14 @@ const UNISWAP_V2_BACKING_NAMES = [
  * immutables. Surfacing them would also force mainnet/Sepolia placeholders for addresses nothing
  * reads. Matched on the display name, i.e. after the "Mock" prefix is stripped.
  * `UniswapHelper` itself is NOT listed: it surfaces under its own tracked name.
+ *
+ * Story 150 (btc-batch-multipool): `UniswapV3QuoterV2` is NO LONGER dropped. phlimbo-ui previews the
+ * Bitcoin Buildup USDC -> WBTC buy row with QuoterV2, and its CLAUDE.md forbids hardcoded addresses,
+ * so the quoter is now a `ContractAddresses` key: the local/Sepolia `MockUniswapV3QuoterV2` surfaces
+ * as `UniswapV3QuoterV2`, and the hand-maintained mainnet book carries the real Uniswap QuoterV2.
  */
 const UNISWAP_HELPER_VENUE_NAMES = [
     "UniswapV3SwapRouter",
-    "UniswapV3QuoterV2",
     "CurveDolaMetaPool",
     "CurveStableSwapNG",
 ];

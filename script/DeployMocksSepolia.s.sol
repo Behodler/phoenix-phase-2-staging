@@ -78,6 +78,8 @@ import {NudgeStreamerV2} from "nft-staking/NudgeStreamerV2.sol";
 import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
 import {MockUniswapV3SwapRouter} from "../src/mocks/MockUniswapV3SwapRouter.sol";
 import {StepLockLocalWiring} from "./helpers/StepLockLocalWiring.sol";
+import {BtcMultipoolLocalWiring} from "./helpers/BtcMultipoolLocalWiring.sol";
+import {MultiPoolerV2} from "@yield-claim-nft/MultiPoolerV2.sol";
 import {IMintDebtRatio} from "nft-staking/interfaces/IMintDebtRatio.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {NFTStakerDepletionV2} from "nft-staking/NFTStakerDepletionV2.sol";
@@ -491,6 +493,11 @@ contract DeployMocksSepolia is Script {
     StepLockGate public stepLockGate;
     NudgeStreamerV2 public nudgeStreamerV2;
     UsdcToWbtcAccumulator public usdcToWbtcAccumulator;
+
+    // Story 150 (btc-batch-multipool), Phase 11.22 (ports DeployMocks Phase 11.22): MultiPoolerV2 and the
+    // index-5 nudgeless batch minter. The old `multiPooler` is retired there but keeps its `MultiPooler` key.
+    MultiPoolerV2 public multiPoolerV2;
+    BatchNFTMinter public wbtcBatchNFTMinter;
 
     // Story 080: the evergreen staker the local chain ends on, and the Antimatter reward token it
     // pays. Antimatter REPLACES phUSD as the reward token (it is not paid alongside it); V2 still
@@ -1560,6 +1567,13 @@ contract DeployMocksSepolia is Script {
         // the old minter, so the lockable's pot fills on the same 1-day window for UI testing.
         _deployStepLock(deployer);
 
+        // ====== PHASE 11.22: btc-batch-multipool (story 150, ports DeployMocks Phase 11.22) ======
+        // After 11.21 (needs the index-5 accumulator). Same `BtcMultipoolLocalWiring.cutover` as anvil:
+        // MultiPoolerV2 (pooler = deployer) authorised on the three Uniboosts and as accumulator buyer, old
+        // MultiPooler retired, nudgeless index-5 `WbtcBatchNFTMinter`. Unlike anvil, NO USDC -> WBTC rate is
+        // set on Phase 11.21's untracked mock V3 route, so a BTC buy row still reverts here (as `buy` does).
+        _deployBtcMultipool(deployer);
+
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
         _markConfigured("MockPhUSD", 0);
         _markConfigured("MockUSDC", 0);
@@ -1627,6 +1641,9 @@ contract DeployMocksSepolia is Script {
         _markConfigured("NudgeDiscountLockableBatchMinter", 0);
         _markConfigured("StepLockGate", 0);
         _markConfigured("UsdcToWbtcAccumulator", 0);
+        // Story 150: btc-batch-multipool (deployed and wired inside _deployBtcMultipool).
+        _markConfigured("MultiPoolerV2", 0);
+        _markConfigured("WbtcBatchNFTMinter", 0);
 
         // Track seeding completion
         _trackDeployment("Seeding", address(0), 0);
@@ -2585,6 +2602,27 @@ contract DeployMocksSepolia is Script {
         console.log("  NudgeStreamerV2:", address(nudgeStreamerV2));
         console.log("  UsdcToWbtcAccumulator (index 5, USDC):", address(usdcToWbtcAccumulator));
         console.log("  equalised USDC price of indices 1/2/3/5 (6dp), growth 2 bp:", equalPrice);
+    }
+
+    /// @dev Phase 11.22 (story 150). DeployMocks `_deployBtcMultipool` minus the anvil-only WBTC route rate.
+    function _deployBtcMultipool(address deployer) internal {
+        console.log("\n=== Phase 11.22: btc-batch-multipool (story 150) ===");
+        uint256 gasBefore = gasleft();
+        multiPoolerV2 = BtcMultipoolLocalWiring.cutover(
+            deployer, multiPooler, [uniboostEYE, uniboostSCX, uniboostFLX], usdcToWbtcAccumulator
+        );
+        _trackDeployment("MultiPoolerV2", address(multiPoolerV2), gasBefore - gasleft());
+        // The old MultiPooler was never registered on a Pauser: nothing to deregister (CLAUDE.md).
+        require(!pauser.isRegistered(address(multiPooler)), "story-150: old MultiPooler is on PauserV2");
+
+        wbtcBatchNFTMinter =
+            _deployNudgelessBatchMinter(address(usdcToWbtcAccumulator), "WbtcBatchNFTMinter", deployer);
+        BtcMultipoolLocalWiring.checkWbtcBatchMinter(wbtcBatchNFTMinter, address(nftMinterV2), usdcToWbtcAccumulator);
+        require(!pauser.isRegistered(address(wbtcBatchNFTMinter)), "story-150: WbtcBatchNFTMinter is on PauserV2");
+
+        console.log("  MultiPoolerV2 (pooler = deployer):", address(multiPoolerV2));
+        console.log("  old MultiPooler retired (pooler 0, de-authorised on 1/2/3):", address(multiPooler));
+        console.log("  WbtcBatchNFTMinter (index 5, nudgeless, not on PauserV2):", address(wbtcBatchNFTMinter));
     }
 
     function _stepLockMinterInputs(address deployer) internal view returns (StepLockLocalWiring.MinterInputs memory) {

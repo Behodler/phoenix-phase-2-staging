@@ -1,4 +1,4 @@
-// Generated interface from local.json on 2026-12-03T23:52:48.140Z
+// Generated interface from local.json on 2026-12-17T01:23:46.805Z
 // Chain ID: 31337 (anvil)
 // This interface can be copied directly into UI projects
 
@@ -59,6 +59,7 @@ export interface ContractAddresses {
   Antimatter: string;
   StableStakerV2: string;
   ViewRouter: string;
+  UniswapV3QuoterV2: string;
   UniswapHelper: string;
   AntimatterPoolSeeder: string;
   AntimatterSusdsPair: string;
@@ -70,5 +71,7 @@ export interface ContractAddresses {
   NudgeDiscountLockableBatchMinter: string;
   StepLockGate: string;
   UsdcToWbtcAccumulator: string;
+  MultiPoolerV2: string;
+  WbtcBatchNFTMinter: string;
   BalancerLPMigrator: string;
 }
