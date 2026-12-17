@@ -2,7 +2,7 @@
   "chainId": 31337,
   "networkName": "anvil",
   "deploymentStatus": "completed",
-  "extractedAt": "2026-12-03T23:52:48.004Z",
+  "extractedAt": "2026-12-17T01:23:46.679Z",
   "contracts": {
     "PhUSD": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -396,6 +396,13 @@
       "deployGas": 517009,
       "configGas": 0
     },
+    "UniswapV3QuoterV2": {
+      "address": "0xe044814c9eD1e6442Af956a817c161192cBaE98F",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
     "UniswapHelper": {
       "address": "0xeC1BB74f5799811c0c1Bff94Ef76Fb40abccbE4a",
       "deployed": true,
@@ -456,14 +463,14 @@
       "address": "0xc4Fe39a1588807CfF8d8897050c39F065eBAb0B8",
       "deployed": true,
       "configured": true,
-      "deployGas": 6917899,
+      "deployGas": 6917905,
       "configGas": 0
     },
     "StepLockGate": {
       "address": "0xA4aE77554847958aC0854f06601267c9F9C75dfD",
       "deployed": true,
       "configured": true,
-      "deployGas": 3580830,
+      "deployGas": 3580836,
       "configGas": 0
     },
     "UsdcToWbtcAccumulator": {
@@ -471,6 +478,20 @@
       "deployed": true,
       "configured": true,
       "deployGas": 2021239,
+      "configGas": 0
+    },
+    "MultiPoolerV2": {
+      "address": "0x9abb5861e3a1eDF19C51F8Ac74A81782e94F8FdC",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 585993,
+      "configGas": 0
+    },
+    "WbtcBatchNFTMinter": {
+      "address": "0x0B32a3F8f5b7E5d315b9E52E640a49A89d89c820",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 1042501,
       "configGas": 0
     },
     "BalancerLPMigrator": {

@@ -14,6 +14,19 @@ on the accumulator. Nothing is sent to OWNER: the script asserts OWNER's USDC an
 the transaction. `treasuryRecipient` is unset, so the WBTC cannot leave until the owner deliberately picks a
 destination.
 
+## Normally covered by the multipool batch (story 150)
+
+Since phStaging2:150, `uniboost:multipool:*` (and therefore `pool-and-buyback:*`) runs this same buy as its
+**BTC row**, inside the one `MultiPoolerV2.execute` transaction that pools the Uniboosts. Once the human has broadcast
+phStaging2:151 (MultiPoolerV2 deployed, authorised as a buyer here, book key patched), prefer that: one Ledger
+signature covers both. See `docs/runbooks/uniboost-multipool.md`.
+
+This standalone key stays as the **fallback**: OWNER keeps its buyer authorisation on the accumulator. Use it
+
+- in the window between story 150 merging and the 151 broadcast, when `uniboost:multipool:*` refuses to run because
+  the mainnet `MultiPoolerV2` key is still the zero placeholder;
+- when you want to buy without pooling, or with a different amount or tolerance from the multipool run.
+
 ## Before the first buy
 
 - The step-lock cutover (`npm run step-lock:broadcast`, phStaging2:142) must be broadcast and patched. Until then

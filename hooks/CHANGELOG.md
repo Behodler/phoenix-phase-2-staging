@@ -5,6 +5,26 @@ All notable changes to the @behodler/phase2-wagmi-hooks package will be document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.1] - 2026-12-17
+
+Story-150 (btc-batch-multipool). Adds `multiPoolerV2Abi`, generated from yield-claim-nft:057, which phase-2-staging
+now pins (`lib/yield-claim-nft` `aadeaea` -> `a3af232`). Additive only: no existing export changes. Published with
+`npm run update:hooks` (patch bump).
+
+### Added (`multiPoolerV2Abi`)
+- `execute((address uniboost, uint256 amountIn, uint256 minPairOut, uint256 minTargetOut, uint256 minLP)[] pools,
+  (address accumulator, uint256 usdcIn, uint256 minWbtcOut, uint256 deadline)[] buys)`: pools every Uniboost row,
+  then runs every `UsdcToWbtcAccumulator.buy` row, all-or-nothing. `onlyPooler`.
+- `pooler()`, `setPooler(address)` (owner; `address(0)` disables batching), `owner()`.
+- Events `PoolerSet(previousPooler, newPooler)`, `BatchExecuted(pooler, poolCount, buyCount)`.
+
+### Address keys (NOT in this package)
+This package carries ABIs only. The new `ContractAddresses` keys `MultiPoolerV2`, `WbtcBatchNFTMinter` and
+`UniswapV3QuoterV2` reach phlimbo-ui by copying `server/deployments/addresses.ts` and the address books, not through
+this package. On mainnet, `MultiPoolerV2` and `WbtcBatchNFTMinter` stay zero placeholders until the human broadcasts
+phStaging2:151; gate on a non-zero address. `WbtcBatchNFTMinter` is a plain `BatchNFTMinter` (existing
+`batchNftMinterAbi`) pinned to index 5 (Bitcoin Buildup).
+
 ## [0.29.0] - 2026-12-03
 
 Story-148 (step-lock relock cooldown). `stepLockGateAbi` and `batchNftMinterNudgeDiscountLockableAbi` regenerated
