@@ -1,0 +1,36 @@
+{
+  "chainId": 1,
+  "configSteps": [
+    "1.deploy MultiPoolerV2",
+    "1.MultiPoolerV2.setPooler(OWNER)",
+    "2.UniboostEYE.setAuthorizedPooler(V2,true)",
+    "2.UniboostEYE.setAuthorizedPooler(old,false)",
+    "2.UniboostSCX.setAuthorizedPooler(V2,true)",
+    "2.UniboostSCX.setAuthorizedPooler(old,false)",
+    "2.UniboostFLX.setAuthorizedPooler(V2,true)",
+    "2.UniboostFLX.setAuthorizedPooler(old,false)",
+    "3.UsdcToWbtcAccumulator.setAuthorizedBuyer(V2,true)",
+    "4.oldMultiPooler.setPooler(0)",
+    "5.deploy WbtcBatchNFTMinter",
+    "5.WbtcBatchNFTMinter.setTokenMinter(NFTMinterV2)",
+    "5.WbtcBatchNFTMinter.setDispatcherIndex(5)"
+  ],
+  "contracts": {
+    "MultiPoolerV2": {
+      "address": "0x6a9E95F8ceA268584a3571BAA98241323DE38fbE",
+      "contractName": "MultiPoolerV2",
+      "createNonce": 2095,
+      "deployed": true
+    },
+    "WbtcBatchNFTMinter": {
+      "address": "0xcDdE25828028D0DDa1af7Ab2A9b29f9c5379C8C0",
+      "contractName": "BatchNFTMinter",
+      "createNonce": 2105,
+      "deployed": true
+    }
+  },
+  "deploymentStatus": "completed",
+  "localPassBlock": 26652839,
+  "networkName": "mainnet",
+  "stage": "complete"
+}
