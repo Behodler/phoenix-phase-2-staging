@@ -159,6 +159,10 @@ and the gate never sends refunds by itself. A lapsed lock has nothing to refund.
 
 - Later buys on the new minter: `npm run nudge-discount:buy-and-burn:broadcast` (always the lockable minter).
 - The UI's mainnet address swap is manual (no story).
+- **Index-4 hook ratio and `discountPercent` (inflation guard).** Never raise the index-4 mint-debt hook's `ratio()`
+  above the lockable minter's `discountPercent()` (live: 50 / 50), and never repoint the minter's `mintDebtHook` to a
+  hook that allows it. Per pot dollar, supply changes by `ratio / discountPercent - 1 / price`, so a ratio above the
+  discount inflates phUSD at peg. See `docs/protocol-nft-v2-lock-pricing-model.md`, section 5 "Inflation guards".
 - The accumulator's `treasuryRecipient` is unset on purpose. Until the owner sets it to a contract or multisig (never
   the owner EOA), no WBTC can leave the accumulator. The weekly WBTC buy uses phStaging2:143's `wbtc-accumulator:buy` keys.
 

@@ -134,7 +134,7 @@ contract MintPageViewTest is Test {
 
     function testGetNamesReturnsCorrectCount() public view {
         string[] memory names = view_.getNames();
-        assertEq(names.length, 39, "Should return 39 field names");
+        assertEq(names.length, 63, "Should return 63 field names (39 original + 4 V2 rows x 6)");
     }
 
     function testGetNamesReturnsCorrectFieldNames() public view {
@@ -196,7 +196,7 @@ contract MintPageViewTest is Test {
 
     function testGetDataReturnsCorrectCount() public view {
         uint256[] memory data = view_.getData(user);
-        assertEq(data.length, 39, "Should return 39 data values");
+        assertEq(data.length, 63, "Should return 63 data values (39 original + 4 V2 rows x 6)");
     }
 
     function testGetDataWithZeroBalancesAndAllowances() public view {
@@ -394,5 +394,158 @@ contract MintPageViewTest is Test {
         string[] memory names = view_.getNames();
         uint256[] memory data = view_.getData(user);
         assertEq(names.length, data.length, "getNames and getData should return same length arrays");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Story 153 (protocol-nft-v2): rows for NFTMinterV2 indices 8-11 appended at offsets
+    // 39/45/51/57. Offsets 0-38 must be unchanged; unregistered indices must read as zeros.
+    // ---------------------------------------------------------------------------------------
+
+    uint256 internal constant V2_FIRST_OFFSET = 39;
+    uint256[4] internal V2_OFFSETS = [uint256(39), 45, 51, 57];
+    uint256[4] internal V2_INDICES = [uint256(8), 9, 10, 11];
+
+    /// @dev Registers four USDC-primed dispatchers at indices 8, 9, 10, 11 (setUp leaves
+    ///      nextIndex at 8). Prices/growths are distinct per row so a mis-wired offset fails.
+    function _registerV2Rows() internal returns (MockDispatcher[4] memory ds) {
+        assertEq(nftMinter.nextIndex(), 8, "setUp must leave nextIndex at 8");
+        uint256[4] memory prices = [uint256(11 ether), 12 ether, 13 ether, 14 ether];
+        uint256[4] memory growths = [uint256(2), 3, 4, 1];
+        for (uint256 i = 0; i < 4; i++) {
+            ds[i] = new MockDispatcher(address(usdc));
+            nftMinter.registerDispatcher(address(ds[i]), prices[i], growths[i]);
+        }
+        assertEq(nftMinter.nextIndex(), 12, "indices 8-11 registered");
+    }
+
+    function _prefixOf(uint256 row) internal pure returns (string memory) {
+        if (row == 0) return "EYEV2-";
+        if (row == 1) return "SCXV2-";
+        if (row == 2) return "FlaxV2-";
+        return "RatchetV2-";
+    }
+
+    /// @dev Documents the NFTMinterV2 behaviour the view's guard relies on: `configs(i)` for an
+    ///      index that was never registered returns the zero struct (public mapping getter), it
+    ///      does NOT revert. The view therefore treats `dispatcher == address(0)` as unregistered.
+    function testConfigsOnUnregisteredIndexReturnsZeroStruct() public view {
+        for (uint256 i = 0; i < 4; i++) {
+            (address d, uint256 price, uint256 growth, bool disabled) = nftMinter.configs(V2_INDICES[i]);
+            assertEq(d, address(0), "unregistered dispatcher is address(0)");
+            assertEq(price, 0, "unregistered price 0");
+            assertEq(growth, 0, "unregistered growth 0");
+            assertFalse(disabled, "unregistered disabled false");
+        }
+        assertLe(nftMinter.nextIndex(), 8, "indices 8-11 not yet registered in setUp");
+    }
+
+    function testGetNames_V2RowsAppendedInOrder() public view {
+        string[] memory names = view_.getNames();
+        string[6] memory suffixes =
+            ["allowance", "price", "growthBasisPoints", "balance", "nftBalance", "dispatcherIndex"];
+        for (uint256 r = 0; r < 4; r++) {
+            for (uint256 f = 0; f < 6; f++) {
+                assertEq(
+                    names[V2_OFFSETS[r] + f],
+                    string.concat(_prefixOf(r), suffixes[f]),
+                    "V2 field name/order"
+                );
+            }
+        }
+        // The burn totals still end the original block, immediately before the V2 rows.
+        assertEq(names[38], "Flax-totalBurnt", "burn totals unchanged at 38");
+        assertEq(names[V2_FIRST_OFFSET], "EYEV2-allowance", "first V2 field at 39");
+    }
+
+    /// @dev Before the cutover registers indices 8-11 the four V2 rows are all zero and getData
+    ///      does not revert (same bytecode works on every network before and after cutover).
+    function testGetData_V2RowsZeroWhenUnregistered() public {
+        // Fund + approve USDC so a wrongly-filled row would be non-zero.
+        usdc.mint(user, 500 ether);
+        vm.prank(user);
+        usdc.approve(address(nftMinter), 77 ether);
+
+        uint256[] memory data = view_.getData(user);
+        for (uint256 k = V2_FIRST_OFFSET; k < 63; k++) {
+            assertEq(data[k], 0, "unregistered V2 row field must be zero");
+        }
+        // The V1 USDC ratchet row still sees the funding, proving the setup is live.
+        assertEq(data[30], 77 ether, "ratchet V1 allowance still read");
+    }
+
+    function testGetData_V2RowsCorrectWhenRegistered() public {
+        _registerV2Rows();
+
+        usdc.mint(user, 321 ether);
+        vm.prank(user);
+        usdc.approve(address(nftMinter), 55 ether);
+
+        // Mint one claim NFT at index 10 (FLX V2) via an authorized minter to check nftBalance.
+        nftMinter.setAuthorizedMinter(address(this), true);
+        nftMinter.mintFor(10, user);
+
+        uint256[] memory data = view_.getData(user);
+        uint256[4] memory prices = [uint256(11 ether), 12 ether, 13 ether, 14 ether];
+        uint256[4] memory growths = [uint256(2), 3, 4, 1];
+        for (uint256 r = 0; r < 4; r++) {
+            uint256 o = V2_OFFSETS[r];
+            assertEq(data[o], 55 ether, "V2 allowance reads USDC primeToken");
+            assertEq(data[o + 1], prices[r], "V2 price");
+            assertEq(data[o + 2], growths[r], "V2 growthBasisPoints");
+            assertEq(data[o + 3], 321 ether, "V2 balance reads USDC primeToken");
+            assertEq(data[o + 4], V2_INDICES[r] == 10 ? 1 : 0, "V2 nftBalance (tokenId == index)");
+            assertEq(data[o + 5], V2_INDICES[r], "V2 dispatcherIndex");
+        }
+    }
+
+    /// @dev Partial registration (e.g. a cutover mid-way): registered rows fill, the rest stay zero.
+    function testGetData_PartialV2Registration() public {
+        nftMinter.registerDispatcher(address(new MockDispatcher(address(usdc))), 11 ether, 2); // 8
+        nftMinter.registerDispatcher(address(new MockDispatcher(address(usdc))), 12 ether, 3); // 9
+
+        uint256[] memory data = view_.getData(user);
+        assertEq(data[39 + 1], 11 ether, "EYE V2 price filled");
+        assertEq(data[39 + 5], 8, "EYE V2 index filled");
+        assertEq(data[45 + 1], 12 ether, "SCX V2 price filled");
+        assertEq(data[45 + 5], 9, "SCX V2 index filled");
+        for (uint256 k = 51; k < 63; k++) {
+            assertEq(data[k], 0, "FLX V2 / Ratchet V2 rows still zero");
+        }
+    }
+
+    /// @dev A disabled V2 index (registered but setDispatcherDisabled) still reports its row:
+    ///      registration, not enablement, is what the guard checks (matches the V1 rows).
+    function testGetData_DisabledV2RowStillReported() public {
+        _registerV2Rows();
+        nftMinter.setDispatcherDisabled(11, true);
+        uint256[] memory data = view_.getData(user);
+        assertEq(data[57 + 1], 14 ether, "disabled Ratchet V2 price still reported");
+        assertEq(data[57 + 5], 11, "disabled Ratchet V2 index still reported");
+    }
+
+    /// @dev Regression: offsets 0-38 are identical whether or not the V2 rows are registered,
+    ///      and match the pre-story-153 values asserted elsewhere in this suite.
+    function testGetData_OriginalOffsetsUnchangedByV2Rows() public {
+        usdc.mint(user, 250 ether);
+        usds.mint(user, 1000 ether);
+        vm.startPrank(user);
+        usdc.approve(address(nftMinter), 60 ether);
+        usds.approve(address(nftMinter), 40 ether);
+        vm.stopPrank();
+
+        uint256[] memory before_ = view_.getData(user);
+        _registerV2Rows();
+        uint256[] memory after_ = view_.getData(user);
+
+        for (uint256 k = 0; k < V2_FIRST_OFFSET; k++) {
+            assertEq(after_[k], before_[k], "offsets 0-38 unchanged by V2 registration");
+        }
+        // Spot-check the known original layout.
+        assertEq(after_[5], 1, "EYE idx at 5");
+        assertEq(after_[19], 10 ether, "USDS price at 19");
+        assertEq(after_[18], 40 ether, "USDS allowance at 18");
+        assertEq(after_[30], 60 ether, "Ratchet allowance at 30");
+        assertEq(after_[31], 7 ether, "Ratchet price at 31");
+        assertEq(after_[35], 7, "Ratchet idx at 35");
     }
 }
