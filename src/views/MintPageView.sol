@@ -12,7 +12,7 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 
 /// @title MintPageView
 /// @notice IPageView implementation exposing NFT minting data for the mint page.
-/// @dev Aggregates data for 6 NFTs across 4 dispatcher types, plus burn totals.
+/// @dev Aggregates data for 10 NFT rows (6 original + 4 protocol-nft-v2 rows), plus burn totals.
 ///
 ///      NFT Configuration (dispatcher index -> boosted/label token):
 ///        Index 1: EYE     - Uniboost (story-070; replaced the EYE Burner)
@@ -26,6 +26,43 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///                             disabled placeholder dispatcher mirrors it on Anvil so that
 ///                             dispatcher indices line up across networks. Not user-facing.
 ///        Index 7: USDC    - NudgeRatchet (story-068; underlying token is 6-decimal USDC)
+///        Index 8: EYE V2     - Uniboost V2, USDC prime (protocol-nft-v2, phStaging2 story 153)
+///        Index 9: SCX V2     - Uniboost V2, USDC prime (protocol-nft-v2)
+///        Index 10: FLX V2    - Uniboost V2, USDC prime (protocol-nft-v2)
+///        Index 11: Ratchet V2 - stock Uniboost with donationSplit = 100, USDC prime (protocol-nft-v2)
+///
+///      FULL OFFSET MAP (63 fields). Each row is 6 fields in this order:
+///        +0 allowance, +1 price, +2 growthBasisPoints, +3 balance, +4 nftBalance, +5 dispatcherIndex
+///
+///        Offset  Row          Dispatcher index   Name prefix
+///        ------  -----------  ----------------   -----------
+///         0- 5   EYE (V1)      1                 "EYE-"
+///         6-11   SCX (V1)      2                 "SCX-"
+///        12-17   Flax (V1)     3                 "Flax-"
+///        18-23   USDS          4                 "USDS-"
+///        24-29   WBTC          5                 "WBTC-"
+///        30-35   Ratchet (V1)  7                 "Ratchet-"
+///        36-38   burn totals   -                 "EYE-totalBurnt", "SCX-totalBurnt", "Flax-totalBurnt"
+///        39-44   EYE V2        8                 "EYEV2-"
+///        45-50   SCX V2        9                 "SCXV2-"
+///        51-56   Flax V2      10                 "FlaxV2-"
+///        57-62   Ratchet V2   11                 "RatchetV2-"
+///
+///      Offsets 0-38 are byte-for-byte the pre-story-153 layout, so a consumer built against the
+///      39-field view keeps working against this one. The four V2 rows are APPENDED after the
+///      burn totals for that reason (not interleaved with their V1 counterparts).
+///
+///      UNREGISTERED INDEX SENTINEL: NFTMinterV2.configs(i) is a public mapping getter, so for an
+///      index that was never registered (i >= nextIndex) it returns the zero struct rather than
+///      reverting. The view treats `dispatcher == address(0)` as "not registered" and leaves the
+///      WHOLE row zero — including `dispatcherIndex`, so 0 is the "row not live" sentinel (real
+///      indices start at 1). This lets one bytecode serve every network before and after the
+///      protocol-nft-v2 cutover registers indices 8-11. (Without the guard the row would revert
+///      calling primeToken() on address(0).) A registered dispatcher can never return to
+///      address(0): replaceDispatcher rejects the zero address.
+///
+///      The V2 rows do NOT feed the burn totals (36-38): Uniboost does not burn, and the burn
+///      totals are keyed per token in BurnRecorder, not summed across rows.
 ///
 ///      MINT-TOKEN SOURCING: the per-token `allowance` and `balance` fields report the
 ///      user's position in each dispatcher's ACTUAL mint token, read live from
@@ -41,7 +78,8 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///      Burn totals (EYE/SCX/Flax) are read from BurnRecorder and retained for ABI
 ///      compatibility; because Uniboost does not burn, these now read 0 on Anvil.
 ///
-///      Returns 39 fields total (6 per token + 3 burn totals). The ratchet entry reads
+///      Returns 63 fields total (39 original: 6 rows x 6 + 3 burn totals; then 4 V2 rows x 6).
+///      The ratchet entry reads
 ///      dispatcher index 7 to stay consistent with mainnet, where the disabled bugged
 ///      pooler permanently occupies index 6.
 contract MintPageView is IPageView {
@@ -63,14 +101,31 @@ contract MintPageView is IPageView {
     /// @notice The NudgeRatchet's underlying token (6-decimal USDC). Maps to dispatcher index 7.
     IERC20 public immutable usdc;
 
-    /// @notice Number of NFT configurations.
+    /// @notice Number of original (pre-protocol-nft-v2) NFT rows, laid out before the burn totals.
     uint256 private constant NUM_TOKENS = 6;
     /// @notice Fields per token: allowance, price, growthBasisPoints, balance, nftBalance, dispatcherIndex.
     uint256 private constant FIELDS_PER_TOKEN = 6;
     /// @notice Number of burn total fields (EYE, SCX, Flax only).
     uint256 private constant BURN_FIELDS = 3;
-    /// @notice Total fields returned.
-    uint256 private constant TOTAL_FIELDS = NUM_TOKENS * FIELDS_PER_TOKEN + BURN_FIELDS;
+    /// @notice Number of protocol-nft-v2 rows appended after the burn totals.
+    uint256 private constant NUM_V2_TOKENS = 4;
+    /// @notice Total fields returned (63).
+    uint256 private constant TOTAL_FIELDS = (NUM_TOKENS + NUM_V2_TOKENS) * FIELDS_PER_TOKEN + BURN_FIELDS;
+
+    /// @notice Offset of the first burn-total field (EYE-totalBurnt).
+    uint256 private constant BURN_OFFSET = NUM_TOKENS * FIELDS_PER_TOKEN; // 36
+
+    /// @notice NFTMinterV2 dispatcher indices of the protocol-nft-v2 rows (all USDC prime).
+    uint256 private constant EYE_V2_INDEX = 8;
+    uint256 private constant SCX_V2_INDEX = 9;
+    uint256 private constant FLAX_V2_INDEX = 10;
+    uint256 private constant RATCHET_V2_INDEX = 11;
+
+    /// @notice Field offsets of the protocol-nft-v2 rows (appended after the burn totals).
+    uint256 private constant EYE_V2_OFFSET = BURN_OFFSET + BURN_FIELDS; // 39
+    uint256 private constant SCX_V2_OFFSET = EYE_V2_OFFSET + FIELDS_PER_TOKEN; // 45
+    uint256 private constant FLAX_V2_OFFSET = SCX_V2_OFFSET + FIELDS_PER_TOKEN; // 51
+    uint256 private constant RATCHET_V2_OFFSET = FLAX_V2_OFFSET + FIELDS_PER_TOKEN; // 57
 
     constructor(
         INFTMinter _nftMinter,
@@ -147,6 +202,12 @@ contract MintPageView is IPageView {
         names[36] = "EYE-totalBurnt";
         names[37] = "SCX-totalBurnt";
         names[38] = "Flax-totalBurnt";
+
+        // protocol-nft-v2 rows (appended; offsets 39-62)
+        _fillNames(names, EYE_V2_OFFSET, "EYEV2-");
+        _fillNames(names, SCX_V2_OFFSET, "SCXV2-");
+        _fillNames(names, FLAX_V2_OFFSET, "FlaxV2-");
+        _fillNames(names, RATCHET_V2_OFFSET, "RatchetV2-");
     }
 
     function getData(address user) external view returns (uint256[] memory data) {
@@ -179,6 +240,36 @@ contract MintPageView is IPageView {
         data[36] = burnRecorder.getTotalBurnt(address(eye));
         data[37] = burnRecorder.getTotalBurnt(address(scx));
         data[38] = burnRecorder.getTotalBurnt(address(flax));
+
+        // protocol-nft-v2 rows (all USDC prime via primeToken()). Each row is all zeros until
+        // its index is registered on NFTMinterV2 (see the unregistered-index sentinel above).
+        _fillTokenDataIfRegistered(data, EYE_V2_OFFSET, EYE_V2_INDEX, user);
+        _fillTokenDataIfRegistered(data, SCX_V2_OFFSET, SCX_V2_INDEX, user);
+        _fillTokenDataIfRegistered(data, FLAX_V2_OFFSET, FLAX_V2_INDEX, user);
+        _fillTokenDataIfRegistered(data, RATCHET_V2_OFFSET, RATCHET_V2_INDEX, user);
+    }
+
+    /// @dev Writes the six row field names `<prefix>allowance` ... `<prefix>dispatcherIndex`.
+    function _fillNames(string[] memory names, uint256 offset, string memory prefix) internal pure {
+        names[offset] = string.concat(prefix, "allowance");
+        names[offset + 1] = string.concat(prefix, "price");
+        names[offset + 2] = string.concat(prefix, "growthBasisPoints");
+        names[offset + 3] = string.concat(prefix, "balance");
+        names[offset + 4] = string.concat(prefix, "nftBalance");
+        names[offset + 5] = string.concat(prefix, "dispatcherIndex");
+    }
+
+    /// @dev Like `_fillTokenData`, but leaves the row zero (no revert) when `dispatcherIndex`
+    ///      is not registered on NFTMinterV2, i.e. `configs(index).dispatcher == address(0)`.
+    function _fillTokenDataIfRegistered(
+        uint256[] memory data,
+        uint256 offset,
+        uint256 dispatcherIndex,
+        address user
+    ) internal view {
+        (address dispatcher,,,) = nftMinter.configs(dispatcherIndex);
+        if (dispatcher == address(0)) return; // row stays zero; dispatcherIndex 0 = not live
+        _fillTokenData(data, offset, dispatcherIndex, user);
     }
 
     /// @dev Fills 6 fields for the NFT at `dispatcherIndex`, starting at `offset` in `data`.
