@@ -204,7 +204,16 @@ contract AcceptStepLockLocal is Script {
     }
 
     /// @dev Mints `count` NFTs of `index` to `who`, paying the live USDC price each time.
+    ///      Story 154 (protocol-nft-v2): DeployMocks Phase 11.23 disables V1 minting (indices 1/2/3) while V1
+    ///      NFTs stay lockable. This scenario still locks V1 ids, so a disabled index is re-enabled by its owner
+    ///      for these fixture mints only and disabled again straight after. This is a SIMULATION (no --broadcast):
+    ///      the fork is thrown away and the chain keeps index 1/2/3 disabled.
     function _mintProtocolNFTs(address who, uint256 index, uint256 count) internal {
+        (,,, bool disabled) = nft.configs(index);
+        if (disabled) {
+            vm.prank(nft.owner());
+            nft.setDispatcherDisabled(index, false);
+        }
         for (uint256 i; i < count; ++i) {
             (, uint256 price,,) = nft.configs(index);
             usdc.mint(who, price);
@@ -212,6 +221,10 @@ contract AcceptStepLockLocal is Script {
             usdc.approve(address(nft), price);
             nft.mint(index, who);
             vm.stopPrank();
+        }
+        if (disabled) {
+            vm.prank(nft.owner());
+            nft.setDispatcherDisabled(index, true);
         }
     }
 

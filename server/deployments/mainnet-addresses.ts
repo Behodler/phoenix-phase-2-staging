@@ -68,6 +68,9 @@
 // so the key-set matches ContractAddresses; the phStaging2:151 cutover deploys them and its patcher fills them.
 // UniswapV3QuoterV2 added with the real Uniswap V3 QuoterV2 (0x61fF...B21e, same as WbtcAccumulatorBuy.s.sol).
 // Updated 2026-12-17: btc-batch-multipool cutover (story 151) — MultiPoolerV2 and WbtcBatchNFTMinter FILLED from progress.btc-batch-multipool.1.json; MultiPooler (old, retired: pooler 0, revoked on every Uniboost) kept.
+// Updated 2026-12-19: UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, UniboostRatchetV2 and RatchetV2BatchNFTMinter added as ZERO
+// placeholders by hand (story 154, protocol-nft-v2) so the key-set matches ContractAddresses; the phStaging2:156 cutover
+// deploys them (NFTMinterV2 indices 8/9/10/11) and its patcher fills them. The V1 Uniboost keys stay (V1 staking stays live).
 import { ContractAddresses } from './addresses';
 
 
@@ -265,6 +268,15 @@ export const mainnetAddresses: ContractAddresses = {
   // Dedicated BatchNFTMinter for the NudgeRatchet NFT (UI batch-mint entrypoint; pays USDC,
   // rewards USDS) — not yet deployed on mainnet (story 068). Patch by hand when it ships.
   RatchetBatchNFTMinter: "0x81896f48a95abea255cd38a3010e985b6051a1c7",
+  // Story 154 (protocol-nft-v2): ZERO placeholders until the human broadcasts phStaging2:156, whose patcher fills
+  // them. V2 protocol NFTs EYE/SCX/FLX at NFTMinterV2 indices 8/9/10 (Uniboosts with NO mint-debt hook, never
+  // stakeable) and Ratchet V2 at index 11 (a Uniboost with donationSplit 100), plus Ratchet V2's nudgeless batch
+  // minter. EyeBatchNFTMinter / ScxBatchNFTMinter / FlxBatchNFTMinter keep their addresses (repointed to 8/9/10).
+  UniboostEYEV2: "0x0000000000000000000000000000000000000000",
+  UniboostSCXV2: "0x0000000000000000000000000000000000000000",
+  UniboostFLXV2: "0x0000000000000000000000000000000000000000",
+  UniboostRatchetV2: "0x0000000000000000000000000000000000000000",
+  RatchetV2BatchNFTMinter: "0x0000000000000000000000000000000000000000",
 };
 
 export type MainnetContractName = keyof ContractAddresses;
