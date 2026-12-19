@@ -34,7 +34,11 @@ const BOOK = path.join(ROOT, 'server', 'deployments', 'mainnet-addresses.ts');
 const POOLED_TOPIC = '0xaf6cb2e6187986f98607346b0da39860f8bcc4e2e024c1926efa779809b07adb';
 // keccak256("Bought(address,uint256,uint256)") - UsdcToWbtcAccumulator
 const BOUGHT_TOPIC = '0xa9a40dec7a304e5915d11358b968c1e8d365992abf20f82285d1df1b30c8e24c';
-const NAMES = ['EYE', 'SCX', 'FLX'];
+// Book key suffix -> label. Story 155: the V1 rows (UniboostEYE/SCX/FLX) and the protocol-nft-v2 V2 rows
+// (UniboostEYEV2/SCXV2/FLXV2). Matched as the EXACT key (`Uniboost<suffix>: "`), so UniboostEYE never matches
+// UniboostEYEV2. UniboostRatchetV2 is deliberately absent: Ratchet V2 is never a pool row (the script refuses it),
+// so it is never named as one here; any Pooled event it could emit would show up under its raw address.
+const NAMES = { EYE: 'EYE', SCX: 'SCX', FLX: 'FLX', EYEV2: 'EYE V2', SCXV2: 'SCX V2', FLXV2: 'FLX V2' };
 
 const BASE =
     'protocol-owned LP, gas only: MultiPoolerV2 batch-pooled USDC held by the Uniboost NFT dispatchers into the ' +
@@ -49,12 +53,12 @@ function fmtUnits(v, decimals, dp) {
     return `${whole}.${frac}`;
 }
 
-/** Book address (lower-case) -> label, for the three Uniboosts and the accumulator. */
+/** Book address (lower-case) -> label, for the V1 + V2 Uniboosts and the accumulator. Zero placeholders are skipped. */
 function names(bookSrc) {
     const out = {};
-    for (const n of NAMES) {
-        const m = bookSrc.match(new RegExp(`\\n  Uniboost${n}: "(0x[0-9a-fA-F]{40})"`));
-        if (m) out[m[1].toLowerCase()] = n;
+    for (const [suffix, label] of Object.entries(NAMES)) {
+        const m = bookSrc.match(new RegExp(`\\n  Uniboost${suffix}: "(0x[0-9a-fA-F]{40})"`));
+        if (m && !/^0x0{40}$/.test(m[1])) out[m[1].toLowerCase()] = label;
     }
     const acc = bookSrc.match(/\n {2}UsdcToWbtcAccumulator: "(0x[0-9a-fA-F]{40})"/);
     if (acc) out[acc[1].toLowerCase()] = 'Bitcoin Buildup';
@@ -109,7 +113,7 @@ function buildNote({ runPath = RUN, bookPath = BOOK, userNote = '' } = {}) {
     return user ? `${user}; ${note}` : note;
 }
 
-module.exports = { POOLED_TOPIC, BOUGHT_TOPIC, BASE, buildNote, detailFromRun };
+module.exports = { POOLED_TOPIC, BOUGHT_TOPIC, BASE, NAMES, buildNote, detailFromRun, names };
 
 if (require.main === module) {
     try {

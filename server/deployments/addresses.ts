@@ -1,4 +1,4 @@
-// Generated interface from local.json on 2026-12-17T01:23:46.805Z
+// Generated interface from local.json on 2026-12-19T09:48:42.876Z
 // Chain ID: 31337 (anvil)
 // This interface can be copied directly into UI projects
 
@@ -73,5 +73,10 @@ export interface ContractAddresses {
   UsdcToWbtcAccumulator: string;
   MultiPoolerV2: string;
   WbtcBatchNFTMinter: string;
+  UniboostEYEV2: string;
+  UniboostSCXV2: string;
+  UniboostFLXV2: string;
+  UniboostRatchetV2: string;
+  RatchetV2BatchNFTMinter: string;
   BalancerLPMigrator: string;
 }

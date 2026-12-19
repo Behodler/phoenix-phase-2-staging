@@ -2,7 +2,7 @@
   "chainId": 31337,
   "networkName": "anvil",
   "deploymentStatus": "completed",
-  "extractedAt": "2026-12-17T01:23:46.679Z",
+  "extractedAt": "2026-12-19T09:48:42.855Z",
   "contracts": {
     "PhUSD": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -197,7 +197,7 @@
       "address": "0x4EE6eCAD1c2Dae9f525404De8555724e3c35d07B",
       "deployed": true,
       "configured": true,
-      "deployGas": 2465653,
+      "deployGas": 2465659,
       "configGas": 0
     },
     "UniboostSCX": {
@@ -225,14 +225,14 @@
       "address": "0xfbC22278A96299D91d41C453234d97b4F5Eb9B2d",
       "deployed": true,
       "configured": true,
-      "deployGas": 2882233,
+      "deployGas": 2882224,
       "configGas": 0
     },
     "BalancerPoolerMintDebtHook": {
       "address": "0x46b142DD1E924FAb83eCc3c08e4D46E82f005e0E",
       "deployed": true,
       "configured": true,
-      "deployGas": 669868,
+      "deployGas": 669877,
       "configGas": 0
     },
     "GatherWBTC": {
@@ -470,25 +470,60 @@
       "address": "0xA4aE77554847958aC0854f06601267c9F9C75dfD",
       "deployed": true,
       "configured": true,
-      "deployGas": 3580836,
+      "deployGas": 3581212,
       "configGas": 0
     },
     "UsdcToWbtcAccumulator": {
       "address": "0xf274De14171Ab928A5Ec19928cE35FaD91a42B64",
       "deployed": true,
       "configured": true,
-      "deployGas": 2021239,
+      "deployGas": 2021248,
       "configGas": 0
     },
     "MultiPoolerV2": {
       "address": "0x9abb5861e3a1eDF19C51F8Ac74A81782e94F8FdC",
       "deployed": true,
       "configured": true,
-      "deployGas": 585993,
+      "deployGas": 586212,
       "configGas": 0
     },
     "WbtcBatchNFTMinter": {
       "address": "0x0B32a3F8f5b7E5d315b9E52E640a49A89d89c820",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 1042501,
+      "configGas": 0
+    },
+    "UniboostEYEV2": {
+      "address": "0xad203b3144f8c09a20532957174fc0366291643c",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 10452564,
+      "configGas": 0
+    },
+    "UniboostSCXV2": {
+      "address": "0xD56e6F296352B03C3c3386543185E9B8c2e5Fd0b",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "UniboostFLXV2": {
+      "address": "0x91A1EeE63f300B8f41AE6AF67eDEa2e2ed8c3f79",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "UniboostRatchetV2": {
+      "address": "0x11632F9766Ee9d9317F95562a6bD529652ead78f",
+      "deployed": true,
+      "configured": true,
+      "deployGas": 0,
+      "configGas": 0
+    },
+    "RatchetV2BatchNFTMinter": {
+      "address": "0x67Fc5Aa53440518DdbAd4B381fD4b86fFD77B776",
       "deployed": true,
       "configured": true,
       "deployGas": 1042501,

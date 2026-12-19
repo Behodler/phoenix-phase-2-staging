@@ -5,7 +5,8 @@ import "@forge-std/Script.sol";
 import "@forge-std/console.sol";
 
 /**
- * @title UniboostMultiPool  (story 150 repointed it at MultiPoolerV2 and added the Bitcoin Buildup buy row)
+ * @title UniboostMultiPool  (story 150 repointed it at MultiPoolerV2 and added the Bitcoin Buildup buy row; story 155
+ *        added the protocol-nft-v2 V2 rows and the Ratchet V2 refusal)
  * @notice One owner transaction: `MultiPoolerV2.execute(PoolCall[] pools, BuyCall[] buys)` on the book's
  *         `MultiPoolerV2`, which forwards
  *           - one `Uniboost.pool(amountIn, minPairOut, minTargetOut, minLP)` per protocol-token NFT dispatcher
@@ -16,6 +17,24 @@ import "@forge-std/console.sol";
  *             Buildup dispatcher (NFTMinter index 5): the USDC its mints left on the accumulator is swapped for
  *             WBTC on Uniswap V3 (the accumulator's own router()/poolFee()) and the WBTC STAYS ON THE ACCUMULATOR.
  *         Nothing moves through OWNER: the tax-ledger row is gas only.
+ *
+ *         ROWS (story 155, epic protocol-nft-v2, design doc §3.1/§3.2/§5.5). Six candidate pool rows, in this order:
+ *           V1  UniboostEYE / UniboostSCX / UniboostFLX       NFTMinter indices 1 / 2 / 3 (minting disabled at the
+ *                                                             cutover; a disabled index does NOT block pool()).
+ *           V2  UniboostEYEV2 / UniboostSCXV2 / UniboostFLXV2 NFTMinter indices 8 / 9 / 10 (new USDC lands here
+ *                                                             after the cutover).
+ *         A V1 row is kept while its dispatcher still holds unpooled prime: FLX's ~11.157 USDC is the FINAL V1 pool.
+ *         An EMPTY row (balance 0, or its env amount 0) is skipped with a log line before its pooling preflight
+ *         (owner / paused / auth), so a retired V1 Uniboost that has been emptied can never block the run.
+ *         A V2 row is SKIPPED (logged, not a revert) while its book key is the zero placeholder (mainnet, until
+ *         phStaging2:156's patcher fills it at the human's broadcast) or while its index is not yet registered on
+ *         NFTMinter (`nextIndex() <= index`). Once registered, `configs(index).dispatcher == book address` is
+ *         require()d exactly as for V1: a non-zero key that mismatches the live dispatcher is REFUSED, not skipped.
+ *         RATCHET V2 IS NEVER A POOL ROW (D1): it is a stock Uniboost with donationSplit 100 that retains nothing.
+ *         Every candidate dispatcher with a non-zero book key is require()d to have `donationSplit() < 100` and to
+ *         differ from the book's `UniboostRatchetV2` (when that key is set). This is a safety REFUSAL, not a skip.
+ *         A row whose simulated pool() reverts (e.g. dust the pair cannot take) is SKIPPED with its residual USDC
+ *         logged: the USDC stays on the dispatcher, and the other rows still run.
  *
  *         WHY THE SCRIPT QUOTES ITSELF (unlike unipooler:pool, which takes floors from scripts/quote-unipooler-pool.js).
  *         Uniboost has no on-chain quotePool, and its LP depends on the post-swap reserves, the UniV2 protocol fee
@@ -31,7 +50,8 @@ import "@forge-std/console.sol";
  *
  *         INPUTS (CLAUDE.md "Configuration Safety"):
  *           UNIBOOST_POOL_TOLERANCE_BPS  integer 1..100, default 50. Above 100 (1%) is refused. Applies to every row.
- *           UNIBOOST_POOL_EYE_USDC / _SCX_USDC / _FLX_USDC
+ *           UNIBOOST_POOL_EYE_USDC / _SCX_USDC / _FLX_USDC                  (V1 rows, indices 1/2/3)
+ *           UNIBOOST_POOL_EYE_V2_USDC / _SCX_V2_USDC / _FLX_V2_USDC         (V2 rows, indices 8/9/10; story 155)
  *                                        USDC (6dp) to pool per dispatcher, default the whole balance; 0 skips
  *                                        the row. More than the balance is refused.
  *           UNIBOOST_POOL_BTC_USDC       USDC (6dp) the accumulator sells for WBTC, default its whole balance; 0
@@ -54,10 +74,10 @@ import "@forge-std/console.sol";
  *         NO FUNDS TO THE LEDGER: OWNER's USDC and WBTC must be EXACTLY unchanged and its ETH must not rise, asserted
  *         right after the batch transaction (`_ownerInvariant`).
  *
- *         MAINNET WINDOW (story 150 -> 151). Until the human broadcasts phStaging2:151 and its patcher fills the book's
- *         `MultiPoolerV2`, the mainnet key is a zero placeholder and this script refuses to run. Use the standalone
- *         keys in that window (wbtc-accumulator:buy:* for the BTC buy; the old MultiPooler is still live but no key
- *         targets it any more), or broadcast 151 first. See docs/runbooks/uniboost-multipool.md.
+ *         MULTIPOOLERV2 BOOK KEY. phStaging2:151 is broadcast and its patcher filled the book's `MultiPoolerV2`
+ *         (0x6a9E...8fbE). The script still refuses a zero placeholder or a key with no code, and never falls back.
+ *         MultiPoolerV2 is authorised on the three V1 Uniboosts (151) and, at the protocol-nft-v2 cutover, on the
+ *         three V2 Uniboosts only (phStaging2:156), never on Ratchet V2. See docs/runbooks/uniboost-multipool.md.
  *
  *         CHAINS. Mainnet (1) reads server/deployments/mainnet-addresses.ts. ANVIL (31337) reads
  *         server/deployments/local-addresses.ts, takes OWNER to be the DeployMocks deployer (ANVIL_PRIVATE_KEY, default
@@ -101,6 +121,7 @@ interface IUMPUniboost {
     function primeToPairPath() external view returns (address[] memory);
     function authVersion() external view returns (uint256);
     function poolerAuthVersion(address pooler) external view returns (uint256);
+    function donationSplit() external view returns (uint256);
     function pool(uint256 amountIn, uint256 minPairOut, uint256 minTargetOut, uint256 minLP) external;
 }
 
@@ -146,6 +167,8 @@ interface IUMPRouter {
 }
 
 interface IUMPNFTMinter {
+    function nextIndex() external view returns (uint256);
+
     function configs(uint256 index)
         external
         view
@@ -175,6 +198,19 @@ contract UniboostMultiPool is Script {
     uint256 public constant DEFAULT_TOLERANCE_BPS = 50;
     /// @dev Loosest floor accepted: 1% below the simulated quote (same cap as unipooler:pool / buy-and-burn).
     uint256 public constant MAX_TOLERANCE_BPS = 100;
+
+    /// @dev V1 Uniboost indices (minting disabled at the protocol-nft-v2 cutover; pooling still works).
+    uint256 public constant EYE_INDEX = 1;
+    uint256 public constant SCX_INDEX = 2;
+    uint256 public constant FLX_INDEX = 3;
+    /// @dev V2 Uniboost indices (story 154 / 156 register them; fixed on every network).
+    uint256 public constant EYE_V2_INDEX = 8;
+    uint256 public constant SCX_V2_INDEX = 9;
+    uint256 public constant FLX_V2_INDEX = 10;
+    /// @dev A Uniboost with this donation split retains nothing (Ratchet V2, D1) and is refused as a pool row.
+    uint256 public constant RATCHET_DONATION_SPLIT = 100;
+    /// @dev Number of candidate pool rows (V1 EYE/SCX/FLX + V2 EYE/SCX/FLX).
+    uint256 public constant ROW_COUNT = 6;
 
     /// @dev Bitcoin Buildup = NFTMinter index 5 (UsdcToWbtcAccumulator).
     uint256 public constant BTC_INDEX = 5;
@@ -210,6 +246,7 @@ contract UniboostMultiPool is Script {
         uint256 targetQuote;
         uint256 lpQuote;
         bool included;
+        string skipReason; // set when the row is skipped before quoting (zero key / unregistered / empty / sim revert)
     }
 
     struct Btc {
@@ -237,7 +274,7 @@ contract UniboostMultiPool is Script {
 
     function run() external {
         console.log("=================================================");
-        console.log("  MultiPoolerV2.execute() - Uniboost EYE/SCX/FLX + Bitcoin Buildup buy");
+        console.log("  MultiPoolerV2.execute() - Uniboost EYE/SCX/FLX V1 + V2 rows + Bitcoin Buildup buy");
         console.log("=================================================");
         require(
             block.chainid == CHAIN_ID || block.chainid == ANVIL_CHAIN_ID,
@@ -257,11 +294,15 @@ contract UniboostMultiPool is Script {
         require(mp.owner() == net.owner, "preflight: MultiPoolerV2 owner is not OWNER");
         require(mp.pooler() == net.owner, "preflight: MultiPoolerV2.pooler() is not OWNER");
 
-        (uint256 aEye, uint256 aScx, uint256 aFlx) = _amountsFromEnv();
-        Row[] memory rows = new Row[](3);
-        rows[0] = _row(net, "EYE", 1, address(mp), aEye);
-        rows[1] = _row(net, "SCX", 2, address(mp), aScx);
-        rows[2] = _row(net, "FLX", 3, address(mp), aFlx);
+        uint256[ROW_COUNT] memory amounts = _amountsFromEnv();
+        address ratchetV2 = _bookAddress(net.book, "UniboostRatchetV2");
+        Row[] memory rows = new Row[](ROW_COUNT);
+        rows[0] = _row(net, "EYE", EYE_INDEX, false, address(mp), ratchetV2, amounts[0]);
+        rows[1] = _row(net, "SCX", SCX_INDEX, false, address(mp), ratchetV2, amounts[1]);
+        rows[2] = _row(net, "FLX", FLX_INDEX, false, address(mp), ratchetV2, amounts[2]);
+        rows[3] = _row(net, "EYEV2", EYE_V2_INDEX, true, address(mp), ratchetV2, amounts[3]);
+        rows[4] = _row(net, "SCXV2", SCX_V2_INDEX, true, address(mp), ratchetV2, amounts[4]);
+        rows[5] = _row(net, "FLXV2", FLX_V2_INDEX, true, address(mp), ratchetV2, amounts[5]);
         Btc memory btc = _btcRow(net, address(mp), btcRequested, btcMin);
 
         _simulate(net, rows, btc, address(mp), tol);
@@ -326,16 +367,56 @@ contract UniboostMultiPool is Script {
 
     // ---------------------------------------------------------------------------------------------- building
 
-    function _row(Net memory net, string memory name, uint256 index, address mp, uint256 requested)
-        internal
-        view
-        returns (Row memory r)
-    {
+    /// @dev One candidate pool row (book key `Uniboost<name>`, e.g. UniboostFLX / UniboostFLXV2).
+    ///      Order of checks (story 155):
+    ///        1. book key: zero -> V1 refused (the V1 keys are live and never zero), V2 skipped (not deployed yet).
+    ///        2. Ratchet V2 refusal (D1): donationSplit() < 100 and != book UniboostRatchetV2. Always, even when the
+    ///           row would be skipped below: a dispatcher that is Ratchet-like under a pool-row key is a wiring error.
+    ///        3. V2 only: `nextIndex() <= index` -> skipped (not registered yet).
+    ///        4. `configs(index).dispatcher == book address` (a non-zero mismatching key is REFUSED).
+    ///        5. amount: 0 -> skipped (empty / env 0) BEFORE the pooling preflight, so an emptied retired V1 row can
+    ///           never block the run.
+    ///        6. pooling preflight: owner, not paused, prime USDC, pair WETH, V2 router, MultiPoolerV2 authorised.
+    function _row(
+        Net memory net,
+        string memory name,
+        uint256 index,
+        bool isV2,
+        address mp,
+        address ratchetV2,
+        uint256 requested
+    ) internal view returns (Row memory r) {
         string memory key = string.concat("Uniboost", name);
+        r.name = name;
         IUMPUniboost u = IUMPUniboost(_bookAddress(net.book, key));
-        require(address(u) != address(0), string.concat("preflight: address book ", key, " missing or zero"));
+        if (address(u) == address(0)) {
+            require(isV2, string.concat("preflight: address book ", key, " missing or zero"));
+            r.skipReason = "not deployed yet (book key is the zero placeholder)";
+            return r;
+        }
+        require(address(u).code.length > 0, string.concat("preflight: ", key, " has no code"));
+        _requireNotRatchet(key, u, ratchetV2);
+
+        if (isV2 && IUMPNFTMinter(net.nftMinter).nextIndex() <= index) {
+            r.skipReason = "index not registered on NFTMinter yet";
+            return r;
+        }
         (address d,,,) = IUMPNFTMinter(net.nftMinter).configs(index);
         require(d == address(u), string.concat("preflight: ", key, " is not the live NFTMinter dispatcher"));
+
+        r.uniboost = u;
+        r.balance = IUMPERC20(net.usdc).balanceOf(address(u));
+        if (requested == ALL) {
+            r.amountIn = r.balance;
+        } else {
+            require(
+                requested <= r.balance,
+                string.concat("input: UNIBOOST_POOL_", _envName(name), "_USDC exceeds the balance")
+            );
+            r.amountIn = requested;
+        }
+        if (r.amountIn == 0) return r; // logged as "SKIPPED (amount 0)" by _buildPoolCalls
+
         require(u.owner() == net.owner, string.concat("preflight: ", key, " owner is not OWNER"));
         require(!u.paused(), string.concat("preflight: ", key, " is paused"));
         require(u.primeToken() == net.usdc, string.concat("preflight: ", key, " prime is not USDC"));
@@ -345,17 +426,32 @@ contract UniboostMultiPool is Script {
             u.poolerAuthVersion(mp) == u.authVersion(),
             string.concat("preflight: ", key, " does not authorize MultiPoolerV2")
         );
-
-        r.name = name;
-        r.uniboost = u;
         r.lp = u.targetPool();
-        r.balance = IUMPERC20(net.usdc).balanceOf(address(u));
-        if (requested == ALL) {
-            r.amountIn = r.balance;
-        } else {
-            require(requested <= r.balance, string.concat("input: UNIBOOST_POOL_", name, "_USDC exceeds the balance"));
-            r.amountIn = requested;
+    }
+
+    /// @dev D1: Ratchet V2 (donationSplit 100, nothing retained) must never be a pool row. A refusal, not a skip.
+    function _requireNotRatchet(string memory key, IUMPUniboost u, address ratchetV2) internal view {
+        require(
+            ratchetV2 == address(0) || address(u) != ratchetV2,
+            string.concat("preflight: ", key, " is the book's UniboostRatchetV2 - Ratchet V2 is never a pool row")
+        );
+        require(
+            u.donationSplit() < RATCHET_DONATION_SPLIT,
+            string.concat("preflight: ", key, " has donationSplit 100 (Ratchet-like) - refusing it as a pool row")
+        );
+    }
+
+    /// @dev Row name -> env-var stem: EYE -> EYE, EYEV2 -> EYE_V2.
+    function _envName(string memory name) internal pure returns (string memory) {
+        bytes memory b = bytes(name);
+        if (b.length > 2 && b[b.length - 2] == "V" && b[b.length - 1] == "2") {
+            bytes memory stem = new bytes(b.length - 2);
+            for (uint256 i; i < stem.length; i++) {
+                stem[i] = b[i];
+            }
+            return string.concat(string(stem), "_V2");
         }
+        return name;
     }
 
     /// @dev The Bitcoin Buildup row. Preflight always runs (a mis-wired accumulator is refused even when the row is
@@ -455,8 +551,14 @@ contract UniboostMultiPool is Script {
         if (r.pairQuote == 0 || r.targetQuote == 0) return; // dust: skipped by the caller
         uint256 lpBefore = IUMPERC20(r.lp).balanceOf(address(u));
         vm.prank(mp);
-        u.pool(r.amountIn, r.pairQuote, r.targetQuote, 0);
-        r.lpQuote = IUMPERC20(r.lp).balanceOf(address(u)) - lpBefore;
+        try u.pool(r.amountIn, r.pairQuote, r.targetQuote, 0) {
+            r.lpQuote = IUMPERC20(r.lp).balanceOf(address(u)) - lpBefore;
+        } catch {
+            // Story 155: a pool the pair cannot take (e.g. dust below its minimum) is skipped and its residual logged,
+            // never allowed to revert the whole batch. The USDC stays on the dispatcher.
+            r.lpQuote = 0;
+            r.skipReason = "simulated pool() reverted - residual USDC stays on the dispatcher";
+        }
     }
 
     function _buildPoolCalls(Row[] memory rows, uint256 tol)
@@ -467,7 +569,9 @@ contract UniboostMultiPool is Script {
         uint256 n;
         for (uint256 i; i < rows.length; i++) {
             Row memory r = rows[i];
-            if (r.amountIn == 0) {
+            if (bytes(r.skipReason).length > 0) {
+                console.log(string.concat("  ", r.name, ": SKIPPED (", r.skipReason, ") - USDC left:"), r.amountIn);
+            } else if (r.amountIn == 0) {
                 console.log(string.concat("  ", r.name, ": SKIPPED (amount 0)"));
             } else if (_floor(r.pairQuote, tol) == 0 || _floor(r.targetQuote, tol) == 0 || _floor(r.lpQuote, tol) == 0)
             {
@@ -638,10 +742,14 @@ contract UniboostMultiPool is Script {
         return vm.envOr("UNIBOOST_POOL_TOLERANCE_BPS", DEFAULT_TOLERANCE_BPS);
     }
 
-    function _amountsFromEnv() internal view virtual returns (uint256 eye, uint256 scx, uint256 flx) {
-        eye = vm.envOr("UNIBOOST_POOL_EYE_USDC", ALL);
-        scx = vm.envOr("UNIBOOST_POOL_SCX_USDC", ALL);
-        flx = vm.envOr("UNIBOOST_POOL_FLX_USDC", ALL);
+    /// @dev Row order: V1 EYE, SCX, FLX, then V2 EYE, SCX, FLX (story 155).
+    function _amountsFromEnv() internal view virtual returns (uint256[ROW_COUNT] memory a) {
+        a[0] = vm.envOr("UNIBOOST_POOL_EYE_USDC", ALL);
+        a[1] = vm.envOr("UNIBOOST_POOL_SCX_USDC", ALL);
+        a[2] = vm.envOr("UNIBOOST_POOL_FLX_USDC", ALL);
+        a[3] = vm.envOr("UNIBOOST_POOL_EYE_V2_USDC", ALL);
+        a[4] = vm.envOr("UNIBOOST_POOL_SCX_V2_USDC", ALL);
+        a[5] = vm.envOr("UNIBOOST_POOL_FLX_V2_USDC", ALL);
     }
 
     function _btcFromEnv() internal view virtual returns (uint256 amount, uint256 minUsdc) {

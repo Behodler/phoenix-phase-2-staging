@@ -80,6 +80,8 @@ import {IStepLockMinter} from "nft-staking/interfaces/IStepLockMinter.sol";
 import {UsdcToWbtcAccumulator} from "@yield-claim-nft/dispatchers/UsdcToWbtcAccumulator.sol";
 import {StepLockLocalWiring} from "./helpers/StepLockLocalWiring.sol";
 import {BtcMultipoolLocalWiring} from "./helpers/BtcMultipoolLocalWiring.sol";
+// Story 154 (protocol-nft-v2): V2 Uniboosts + Ratchet V2 at indices 8-11, V1 minting off, Phase 11.23.
+import {ProtocolNftV2LocalWiring} from "./helpers/ProtocolNftV2LocalWiring.sol";
 import {MultiPoolerV2} from "@yield-claim-nft/MultiPoolerV2.sol";
 import {MockUniswapV3SwapRouter as BtcMockV3Router} from "../src/mocks/MockUniswapV3SwapRouter.sol";
 import {ISkyPSM as INudgeDiscountPSM} from "nft-staking/interfaces/ISkyPSM.sol";
@@ -414,6 +416,19 @@ contract DeployMocks is Script {
     // minter. The old `multiPooler` above is retired in that phase but keeps its `MultiPooler` key.
     MultiPoolerV2 public multiPoolerV2;
     BatchNFTMinter public wbtcBatchNFTMinter;
+
+    // Story 154 (protocol-nft-v2), Phase 11.23: the three V2 Uniboosts (indices 8/9/10, no mint-debt hook,
+    // never stakeable) and the Ratchet V2 Uniboost (index 11, 100% to the nudge pot), plus Ratchet V2's
+    // nudgeless batch minter. V1 indices 1/2/3 are disabled in that phase; V1 stakers and hooks stay live.
+    Uniboost public uniboostEYEV2;
+    Uniboost public uniboostSCXV2;
+    Uniboost public uniboostFLXV2;
+    Uniboost public uniboostRatchetV2;
+    BatchNFTMinter public ratchetV2BatchNFTMinter;
+    /// @dev Story 154: V1 protocol NFTs (each of 1/2/3) minted to the deployer just before V1 minting is
+    ///      disabled, as Phase 11.19 does for the ratchet, so a local wallet holds V1 NFTs to stake, burn and
+    ///      lock (and the UI's V1-holder stake visibility, design §3.4, has a wallet to show it to).
+    uint256 internal constant V1_PRE_DISABLE_MINTS = 3;
 
     // Stable Staking infrastructure (story 051).
     //
@@ -1693,6 +1708,14 @@ contract DeployMocks is Script {
         // (`WbtcBatchNFTMinter`). Anvil only: the mock V3 router gets a USDC -> WBTC rate so the BTC row runs.
         _deployBtcMultipool(deployer);
 
+        // ====== PHASE 11.23: protocol-nft-v2 (story 154) ======
+        // APPENDED after 11.22 and before the terminal sweep, so no existing CONTRACT address moves. Mirrors
+        // the mainnet cutover phStaging2:156 prepares: V2 Uniboosts EYE/SCX/FLX at 8/9/10 (V1 price, 2 bp) and
+        // Ratchet V2 at 11 (lowest V1 price, 1 bp, donationSplit 100), all on the no-op DefaultDispatchHook;
+        // MultiPoolerV2 authorised on the three V2 only; V1 1/2/3 disabled; StepLockGate accepts 8-11; the
+        // Eye/Scx/Flx batch minters loop 8/9/10 and Ratchet V2 gets a new nudgeless batch minter.
+        _deployProtocolNftV2(deployer);
+
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
         _markConfigured("MockPhUSD", 0);
         _markConfigured("MockUSDC", 0);
@@ -1786,6 +1809,12 @@ contract DeployMocks is Script {
         // Story 150: btc-batch-multipool (deployed and wired inside _deployBtcMultipool).
         _markConfigured("MultiPoolerV2", 0);
         _markConfigured("WbtcBatchNFTMinter", 0);
+        // Story 154: protocol-nft-v2 (deployed and wired inside _deployProtocolNftV2).
+        _markConfigured("UniboostEYEV2", 0);
+        _markConfigured("UniboostSCXV2", 0);
+        _markConfigured("UniboostFLXV2", 0);
+        _markConfigured("UniboostRatchetV2", 0);
+        _markConfigured("RatchetV2BatchNFTMinter", 0);
 
         // Track seeding completion
         _trackDeployment("Seeding", address(0), 0);
@@ -2534,6 +2563,99 @@ contract DeployMocks is Script {
         console.log("  MultiPoolerV2 (pooler = deployer):", address(multiPoolerV2));
         console.log("  old MultiPooler retired (pooler 0, de-authorised on 1/2/3):", address(multiPooler));
         console.log("  WbtcBatchNFTMinter (index 5, nudgeless, not on PauserV2):", address(wbtcBatchNFTMinter));
+    }
+
+    // =====================================================================
+    // Story 154: protocol-nft-v2 (Phase 11.23)
+    // =====================================================================
+
+    /// @dev Phase 11.23 (story 154). Steps 1-10 of the story in their fixed order, through the SAME
+    ///      `ProtocolNftV2LocalWiring` calls DeployMocksSepolia makes and the params test pins. Before the V1
+    ///      disable the deployer mints `V1_PRE_DISABLE_MINTS` of each V1 index (exact approvals reset to 0).
+    ///      MintPageView (step 9): the view Phase 11 deployed and routed under keccak256("mint") is already
+    ///      built from the story-153 source (rows 8-11), so it is asserted, not redeployed (no address moves).
+    function _deployProtocolNftV2(address deployer) internal {
+        console.log("\n=== Phase 11.23: protocol-nft-v2 (story 154) ===");
+        ProtocolNftV2LocalWiring.Inputs memory t = _protocolNftV2Inputs(deployer);
+
+        // 1 + 2. Deploy and wire the four dispatchers.
+        uint256 gasBefore = gasleft();
+        ProtocolNftV2LocalWiring.Deployed memory d = ProtocolNftV2LocalWiring.deployDispatchers(t);
+        (uniboostEYEV2, uniboostSCXV2, uniboostFLXV2, uniboostRatchetV2) = (d.v2[0], d.v2[1], d.v2[2], d.ratchetV2);
+        _trackDeployment("UniboostEYEV2", address(uniboostEYEV2), gasBefore - gasleft());
+        _trackDeployment("UniboostSCXV2", address(uniboostSCXV2), 0);
+        _trackDeployment("UniboostFLXV2", address(uniboostFLXV2), 0);
+        _trackDeployment("UniboostRatchetV2", address(uniboostRatchetV2), 0);
+
+        // 3. Stream (D5: asserted, never re-registered). 4. Pooler (never on Ratchet V2). 5. Register 8-11.
+        ProtocolNftV2LocalWiring.requireStreamReady(t);
+        ProtocolNftV2LocalWiring.authorisePooler(t, d);
+        uint256 ratchetPrice = ProtocolNftV2LocalWiring.register(t, d);
+
+        // 6. V1 pre-disable mints to the deployer, then disable 1/2/3 (7 is already off since Phase 11.19).
+        _mintV1BeforeDisable(deployer);
+        ProtocolNftV2LocalWiring.disableV1(nftMinterV2);
+
+        // 7. StepLockGate accepts 8-11 (already enabled; never disabled / re-enabled).
+        ProtocolNftV2LocalWiring.acceptOnGate(stepLockGate);
+
+        // 8. Batch minters (D8): Eye/Scx/Flx loop 8/9/10; Ratchet V2 gets a new nudgeless batch minter.
+        ProtocolNftV2LocalWiring.repointBatchMinters([eyeBatchNFTMinter, scxBatchNFTMinter, flxBatchNFTMinter], nftMinterV2);
+        ratchetV2BatchNFTMinter =
+            _deployNudgelessBatchMinter(address(uniboostRatchetV2), "RatchetV2BatchNFTMinter", deployer);
+        ProtocolNftV2LocalWiring.checkRatchetV2BatchMinter(ratchetV2BatchNFTMinter, nftMinterV2);
+
+        // 9. The routed mint page is the story-153 view and reads the new rows.
+        require(
+            address(viewRouter.pages(keccak256("mint"))) == address(mintPageView), "story-154: mint page is not MintPageView"
+        );
+        uint256[] memory row = mintPageView.getData(deployer);
+        require(row.length == 63, "story-154: MintPageView is not the story-153 (63-field) view");
+        require(row[39 + 5] == 8 && row[45 + 5] == 9 && row[51 + 5] == 10 && row[57 + 5] == 11, "story-154: view rows");
+        require(row[57 + 1] == ratchetPrice, "story-154: MintPageView Ratchet V2 price");
+
+        // 10. End state (inflation guards).
+        ProtocolNftV2LocalWiring.requireEndState(t, d);
+
+        console.log("  UniboostEYEV2 (index 8):", address(uniboostEYEV2));
+        console.log("  UniboostSCXV2 (index 9):", address(uniboostSCXV2));
+        console.log("  UniboostFLXV2 (index 10):", address(uniboostFLXV2));
+        console.log("  UniboostRatchetV2 (index 11, donationSplit 100):", address(uniboostRatchetV2));
+        console.log("  RatchetV2BatchNFTMinter (index 11, nudgeless):", address(ratchetV2BatchNFTMinter));
+        console.log("  Ratchet V2 start price (lowest V1 price, 6dp), growth 1 bp:", ratchetPrice);
+        console.log("  V1 indices 1/2/3 disabled; StepLockGate accepts 1/2/3/8/9/10/11");
+    }
+
+    function _protocolNftV2Inputs(address deployer) internal view returns (ProtocolNftV2LocalWiring.Inputs memory) {
+        return ProtocolNftV2LocalWiring.Inputs({
+            owner: deployer,
+            nftMinter: nftMinterV2,
+            gate: stepLockGate,
+            lockableMinter: address(lockableMinter),
+            streamer: nudgeStreamerV2,
+            multiPoolerV2: multiPoolerV2,
+            usdc: address(rewardToken),
+            v1: [uniboostEYE, uniboostSCX, uniboostFLX],
+            ratchetV1: address(nudgeRatchet)
+        });
+    }
+
+    /// @dev Phase 11.19's pattern for indices 1/2/3: exact per-mint USDC approvals, reset to 0.
+    function _mintV1BeforeDisable(address deployer) internal {
+        for (uint256 index = 1; index <= 3; ++index) {
+            uint256 before = nftMinterV2.balanceOf(deployer, index);
+            for (uint256 i; i < V1_PRE_DISABLE_MINTS; ++i) {
+                (, uint256 price,,) = nftMinterV2.configs(index);
+                rewardToken.approve(address(nftMinterV2), price);
+                nftMinterV2.mint(index, deployer);
+                rewardToken.approve(address(nftMinterV2), 0);
+            }
+            require(
+                nftMinterV2.balanceOf(deployer, index) == before + V1_PRE_DISABLE_MINTS,
+                "story-154: deployer did not receive the pre-disable V1 NFTs"
+            );
+        }
+        console.log("  minted pre-disable V1 NFTs (each of 1/2/3) to the deployer:", V1_PRE_DISABLE_MINTS);
     }
 
     function _stepLockMinterInputs(address deployer) internal view returns (StepLockLocalWiring.MinterInputs memory) {

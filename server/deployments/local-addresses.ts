@@ -1,4 +1,4 @@
-// Generated from local.json on 2026-12-17T01:23:46.811Z
+// Generated from local.json on 2026-12-19T09:48:42.878Z
 // Chain ID: 31337 (anvil)
 
 import { ContractAddresses } from './addresses';
@@ -74,6 +74,11 @@ export const anvilAddresses: ContractAddresses = {
   UsdcToWbtcAccumulator: "0xf274De14171Ab928A5Ec19928cE35FaD91a42B64",
   MultiPoolerV2: "0x9abb5861e3a1eDF19C51F8Ac74A81782e94F8FdC",
   WbtcBatchNFTMinter: "0x0B32a3F8f5b7E5d315b9E52E640a49A89d89c820",
+  UniboostEYEV2: "0xad203b3144f8c09a20532957174fc0366291643c",
+  UniboostSCXV2: "0xD56e6F296352B03C3c3386543185E9B8c2e5Fd0b",
+  UniboostFLXV2: "0x91A1EeE63f300B8f41AE6AF67eDEa2e2ed8c3f79",
+  UniboostRatchetV2: "0x11632F9766Ee9d9317F95562a6bD529652ead78f",
+  RatchetV2BatchNFTMinter: "0x67Fc5Aa53440518DdbAd4B381fD4b86fFD77B776",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 
