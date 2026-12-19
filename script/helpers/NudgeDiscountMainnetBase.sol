@@ -225,6 +225,9 @@ abstract contract NudgeDiscountMainnetBase is Script, StdCheats, PauserV2Registr
     uint256 internal constant DISPATCHER_INDEX = 4;
     /// @dev NFTMinterV2 index of the NudgeRatchet dispatcher (story 135: new minting disabled at the cutover).
     uint256 internal constant RATCHET_INDEX = 7;
+    /// @dev Index-4 hook ratio. INFLATION GUARD (protocol-nft-v2): keep the index-4 hook `ratio()` <= the lockable
+    ///      minter's `discountPercent()`, or every pot dollar inflates phUSD at peg (ratio/discountPercent - 1/price).
+    ///      See docs/protocol-nft-v2-lock-pricing-model.md, section 5 "Inflation guards".
     uint8 internal constant HOOK_RATIO = 50;
 
     // ---- owner-settable defaults (Concern 3: the human may change them before or after broadcast) ----
