@@ -12,7 +12,7 @@ const { spawnSync } = require('child_process');
 const { keccak256, toHex } = require('viem');
 
 const NOTE = path.join(__dirname, '..', '..', 'scripts', 'uniboost-multipool-ledger-note.js');
-const { POOLED_TOPIC, BOUGHT_TOPIC, BASE, buildNote, detailFromRun } = require(NOTE);
+const { POOLED_TOPIC, BOUGHT_TOPIC, BASE, buildNote, detailFromRun, names } = require(NOTE);
 
 const EYE = '0x9cd4e3eb3b519c925a0000239990e27f9019f3b3';
 const ACC = '0xfd40bf58c125078062d8c16dbe078cddbcde8cf6';
@@ -85,4 +85,42 @@ test('CLI with a missing run file still exits 0 with the static note', () => {
     const r = spawnSync('node', [NOTE], { encoding: 'utf8', env: { ...process.env, UMP_NOTE_RUN: '/nonexistent/run.json', LEDGER_NOTE: '' } });
     assert.equal(r.status, 0);
     assert.equal(r.stdout, BASE);
+});
+
+// Story 155 (protocol-nft-v2): V2 book keys are named, never confused with V1, and Ratchet V2 is never a pool row.
+const FLX = '0xbda3314052ae46b912f22b6202f2c66641eed183';
+const EYE_V2 = '0x00000000000000000000000000000000000000e2';
+const FLX_V2 = '0x00000000000000000000000000000000000000f2';
+const RATCHET_V2 = '0x00000000000000000000000000000000000000a7';
+const ZERO = '0x0000000000000000000000000000000000000000';
+const BOOK_V2 =
+    `export const x = {\n  UniboostEYE: "${EYE}",\n  UniboostFLX: "${FLX}",\n  UniboostEYEV2: "${EYE_V2}",\n` +
+    `  UniboostSCXV2: "${ZERO}",\n  UniboostFLXV2: "${FLX_V2}",\n  UniboostRatchetV2: "${RATCHET_V2}",\n};\n`;
+
+test('names: V2 keys map to "<X> V2", V1 keys stay V1, zero placeholders and Ratchet V2 are not pool rows', () => {
+    const n = names(BOOK_V2);
+    assert.equal(n[EYE], 'EYE');
+    assert.equal(n[FLX], 'FLX');
+    assert.equal(n[EYE_V2], 'EYE V2');
+    assert.equal(n[FLX_V2], 'FLX V2');
+    assert.equal(n[ZERO], undefined, 'zero placeholder never named');
+    assert.equal(n[RATCHET_V2], undefined, 'Ratchet V2 is never named as a pool row');
+    assert.equal(Object.values(n).filter((v) => /Ratchet/.test(v)).length, 0);
+});
+
+test('decodes a post-cutover batch: final FLX V1 pool plus V2 rows', () => {
+    const run = {
+        receipts: [
+            {
+                logs: [
+                    pooledLog(FLX, 11_156_795n, 10n ** 16n, 1n),
+                    pooledLog(EYE_V2, 16_540_000n, 2n * 10n ** 16n, 1n),
+                    pooledLog(FLX_V2, 5_000_000n, 3n * 10n ** 15n, 1n),
+                ],
+            },
+        ],
+    };
+    const d = detailFromRun(run, BOOK_V2);
+    assert.match(d, /pooled FLX 11\.15 USDC -> 0\.010000 LP, EYE V2 16\.54 USDC -> 0\.020000 LP, FLX V2 5\.00 USDC -> 0\.003000 LP/);
+    assert.match(d, /\(total 32\.69 USDC\)/);
 });
