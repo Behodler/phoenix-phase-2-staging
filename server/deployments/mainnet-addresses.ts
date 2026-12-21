@@ -71,6 +71,9 @@
 // Updated 2026-12-19: UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, UniboostRatchetV2 and RatchetV2BatchNFTMinter added as ZERO
 // placeholders by hand (story 154, protocol-nft-v2) so the key-set matches ContractAddresses; the phStaging2:156 cutover
 // deploys them (NFTMinterV2 indices 8/9/10/11) and its patcher fills them. The V1 Uniboost keys stay (V1 staking stays live).
+// Updated 2026-12-21: RatchetTreasurySplit added as a ZERO placeholder by hand (story 157, ratchet-treasury-split) so the
+// key-set matches ContractAddresses; the human's ratchet-treasury-split:broadcast (replaceDispatcher(11, ...)) deploys it
+// and scripts/patch-mainnet-addresses-ratchet-treasury-split.js fills it. UniboostRatchetV2 keeps the retired stock Uniboost.
 import { ContractAddresses } from './addresses';
 
 
@@ -277,6 +280,10 @@ export const mainnetAddresses: ContractAddresses = {
   UniboostFLXV2: "0x0000000000000000000000000000000000000000",
   UniboostRatchetV2: "0x0000000000000000000000000000000000000000",
   RatchetV2BatchNFTMinter: "0x0000000000000000000000000000000000000000",
+  // Story 157 (ratchet-treasury-split): ZERO placeholder until the human broadcasts the swap that replaces the stock
+  // Ratchet V2 (UniboostRatchetV2, kept above as the retired dispatcher) at NFTMinterV2 index 11 with a
+  // RatchetTreasurySplit (nudgeSplit % to the nudge pot, the rest to the treasury Safe).
+  RatchetTreasurySplit: "0x0000000000000000000000000000000000000000",
 };
 
 export type MainnetContractName = keyof ContractAddresses;

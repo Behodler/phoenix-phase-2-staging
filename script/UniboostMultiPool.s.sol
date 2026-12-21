@@ -33,6 +33,10 @@ import "@forge-std/console.sol";
  *         RATCHET V2 IS NEVER A POOL ROW (D1): it is a stock Uniboost with donationSplit 100 that retains nothing.
  *         Every candidate dispatcher with a non-zero book key is require()d to have `donationSplit() < 100` and to
  *         differ from the book's `UniboostRatchetV2` (when that key is set). This is a safety REFUSAL, not a skip.
+ *         Story 157 (ratchet-treasury-split): NFTMinter index 11 may hold a `RatchetTreasurySplit` instead, which is
+ *         not a Uniboost at all (no `donationSplit()`, nothing to pool). INDEX 11 IS NEVER A POOL ROW, whatever sits
+ *         there: a candidate equal to the book's `RatchetTreasurySplit` (when set) or to the LIVE `configs(11)`
+ *         dispatcher (once index 11 is registered) is refused by address, BEFORE any Uniboost view is called on it.
  *         A row whose simulated pool() reverts (e.g. dust the pair cannot take) is SKIPPED with its residual USDC
  *         logged: the USDC stays on the dispatcher, and the other rows still run.
  *
@@ -209,6 +213,8 @@ contract UniboostMultiPool is Script {
     uint256 public constant FLX_V2_INDEX = 10;
     /// @dev A Uniboost with this donation split retains nothing (Ratchet V2, D1) and is refused as a pool row.
     uint256 public constant RATCHET_DONATION_SPLIT = 100;
+    /// @dev Ratchet V2's NFTMinter index (story 154/156); story 157 may swap a RatchetTreasurySplit in. Never pooled.
+    uint256 public constant RATCHET_V2_INDEX = 11;
     /// @dev Number of candidate pool rows (V1 EYE/SCX/FLX + V2 EYE/SCX/FLX).
     uint256 public constant ROW_COUNT = 6;
 
@@ -295,7 +301,8 @@ contract UniboostMultiPool is Script {
         require(mp.pooler() == net.owner, "preflight: MultiPoolerV2.pooler() is not OWNER");
 
         uint256[ROW_COUNT] memory amounts = _amountsFromEnv();
-        address ratchetV2 = _bookAddress(net.book, "UniboostRatchetV2");
+        // Everything that is, or ever was, Ratchet V2 at index 11 (story 155 D1, story 157). Refused by address.
+        address[3] memory ratchetV2 = _ratchetDispatchers(net);
         Row[] memory rows = new Row[](ROW_COUNT);
         rows[0] = _row(net, "EYE", EYE_INDEX, false, address(mp), ratchetV2, amounts[0]);
         rows[1] = _row(net, "SCX", SCX_INDEX, false, address(mp), ratchetV2, amounts[1]);
@@ -383,7 +390,7 @@ contract UniboostMultiPool is Script {
         uint256 index,
         bool isV2,
         address mp,
-        address ratchetV2,
+        address[3] memory ratchetV2,
         uint256 requested
     ) internal view returns (Row memory r) {
         string memory key = string.concat("Uniboost", name);
@@ -429,11 +436,31 @@ contract UniboostMultiPool is Script {
         r.lp = u.targetPool();
     }
 
+    /// @dev [book UniboostRatchetV2, book RatchetTreasurySplit, live configs(11).dispatcher]; zero when unset /
+    ///      absent / index 11 not registered yet.
+    function _ratchetDispatchers(Net memory net) internal view returns (address[3] memory r) {
+        r[0] = _bookAddress(net.book, "UniboostRatchetV2");
+        r[1] = _bookAddress(net.book, "RatchetTreasurySplit");
+        if (IUMPNFTMinter(net.nftMinter).nextIndex() > RATCHET_V2_INDEX) {
+            (r[2],,,) = IUMPNFTMinter(net.nftMinter).configs(RATCHET_V2_INDEX);
+        }
+    }
+
     /// @dev D1: Ratchet V2 (donationSplit 100, nothing retained) must never be a pool row. A refusal, not a skip.
-    function _requireNotRatchet(string memory key, IUMPUniboost u, address ratchetV2) internal view {
+    ///      Story 157: nor may the RatchetTreasurySplit, nor whatever dispatcher is live at index 11. The address
+    ///      checks run first, because a RatchetTreasurySplit has no `donationSplit()` to call.
+    function _requireNotRatchet(string memory key, IUMPUniboost u, address[3] memory ratchetV2) internal view {
         require(
-            ratchetV2 == address(0) || address(u) != ratchetV2,
+            ratchetV2[0] == address(0) || address(u) != ratchetV2[0],
             string.concat("preflight: ", key, " is the book's UniboostRatchetV2 - Ratchet V2 is never a pool row")
+        );
+        require(
+            ratchetV2[1] == address(0) || address(u) != ratchetV2[1],
+            string.concat("preflight: ", key, " is the book's RatchetTreasurySplit - index 11 is never a pool row")
+        );
+        require(
+            ratchetV2[2] == address(0) || address(u) != ratchetV2[2],
+            string.concat("preflight: ", key, " is the live index-11 dispatcher - index 11 is never a pool row")
         );
         require(
             u.donationSplit() < RATCHET_DONATION_SPLIT,
