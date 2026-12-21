@@ -1,4 +1,4 @@
-// Generated interface from local.json on 2026-12-19T09:48:42.876Z
+// Generated interface from local.json on 2026-12-21T11:03:02.001Z
 // Chain ID: 31337 (anvil)
 // This interface can be copied directly into UI projects
 
@@ -78,5 +78,6 @@ export interface ContractAddresses {
   UniboostFLXV2: string;
   UniboostRatchetV2: string;
   RatchetV2BatchNFTMinter: string;
+  RatchetTreasurySplit: string;
   BalancerLPMigrator: string;
 }

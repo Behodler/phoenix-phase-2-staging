@@ -81,6 +81,10 @@ import {StepLockLocalWiring} from "./helpers/StepLockLocalWiring.sol";
 import {BtcMultipoolLocalWiring} from "./helpers/BtcMultipoolLocalWiring.sol";
 // Story 154 (protocol-nft-v2): the same wiring DeployMocks Phase 11.23 runs, through the shared library.
 import {ProtocolNftV2LocalWiring} from "./helpers/ProtocolNftV2LocalWiring.sol";
+// Story 157 (ratchet-treasury-split): RatchetTreasurySplit replaces the stock Ratchet V2 at index 11, Phase 11.24.
+import {RatchetTreasurySplitWiring} from "./helpers/RatchetTreasurySplitWiring.sol";
+import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
+import {MockTreasurySafe} from "../src/mocks/MockTreasurySafe.sol";
 import {MultiPoolerV2} from "@yield-claim-nft/MultiPoolerV2.sol";
 import {IMintDebtRatio} from "nft-staking/interfaces/IMintDebtRatio.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -511,6 +515,12 @@ contract DeployMocksSepolia is Script {
     BatchNFTMinter public ratchetV2BatchNFTMinter;
     /// @dev Story 154: DeployMocks' V1_PRE_DISABLE_MINTS, so the deployer holds V1 NFTs to stake, burn and lock.
     uint256 internal constant V1_PRE_DISABLE_MINTS = 3;
+
+    // Story 157 (ratchet-treasury-split), Phase 11.24 (DeployMocks mirror): RatchetTreasurySplit replaces the stock
+    // Ratchet V2 at index 11, 25% pot / 75% to a mock treasury contract. No pauser, so EXPECTED_PAUSER_REGISTRANTS
+    // does not change.
+    RatchetTreasurySplit public ratchetTreasurySplit;
+    MockTreasurySafe public ratchetTreasury;
 
     // Story 080: the evergreen staker the local chain ends on, and the Antimatter reward token it
     // pays. Antimatter REPLACES phUSD as the reward token (it is not paid alongside it); V2 still
@@ -1594,6 +1604,11 @@ contract DeployMocksSepolia is Script {
         // and a new nudgeless RatchetV2BatchNFTMinter. No registerStream, no setHook, no gate disable/enable.
         _deployProtocolNftV2(deployer);
 
+        // ====== PHASE 11.24: ratchet-treasury-split (story 157, ports DeployMocks Phase 11.24) ======
+        // After 11.23 (needs Ratchet V2 at index 11). Same `RatchetTreasurySplitWiring` sequence as anvil:
+        // snapshot, stream check, deploy + wire the splitter (25% pot / 75% mock treasury), replaceDispatcher(11).
+        _deployRatchetTreasurySplit(deployer);
+
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
         _markConfigured("MockPhUSD", 0);
         _markConfigured("MockUSDC", 0);
@@ -1670,6 +1685,8 @@ contract DeployMocksSepolia is Script {
         _markConfigured("UniboostFLXV2", 0);
         _markConfigured("UniboostRatchetV2", 0);
         _markConfigured("RatchetV2BatchNFTMinter", 0);
+        // Story 157: ratchet-treasury-split (deployed and wired inside _deployRatchetTreasurySplit).
+        _markConfigured("RatchetTreasurySplit", 0);
 
         // Track seeding completion
         _trackDeployment("Seeding", address(0), 0);
@@ -2719,6 +2736,47 @@ contract DeployMocksSepolia is Script {
             usdc: address(rewardToken),
             v1: [uniboostEYE, uniboostSCX, uniboostFLX],
             ratchetV1: address(nudgeRatchet)
+        });
+    }
+
+    /// @dev Phase 11.24. DeployMocks `_deployRatchetTreasurySplit`, hand-mirrored step for step (same library
+    ///      calls, same order; pinned by test/DeployMocksSepoliaProtocolNftV2Params.t.sol).
+    function _deployRatchetTreasurySplit(address deployer) internal {
+        console.log("\n=== Phase 11.24: ratchet-treasury-split (story 157) ===");
+        ratchetTreasury = new MockTreasurySafe(deployer);
+        RatchetTreasurySplitWiring.Inputs memory t = _ratchetTreasurySplitInputs(deployer);
+        RatchetTreasurySplitWiring.Snapshot memory snap = RatchetTreasurySplitWiring.snapshot(t);
+        require(address(snap.oldRatchetV2) == address(uniboostRatchetV2), "story-157: index 11 is not UniboostRatchetV2");
+        RatchetTreasurySplitWiring.requireStreamReady(t);
+        uint256 gasBefore = gasleft();
+        ratchetTreasurySplit = RatchetTreasurySplitWiring.deployAndWire(t, snap);
+        _trackDeployment("RatchetTreasurySplit", address(ratchetTreasurySplit), gasBefore - gasleft());
+        RatchetTreasurySplitWiring.swap(t, ratchetTreasurySplit);
+        RatchetTreasurySplitWiring.requireEndState(t, snap, ratchetTreasurySplit);
+
+        // The index-based consumers carry over: the Ratchet V2 batch minter and MintPageView row 11.
+        require(ratchetV2BatchNFTMinter.dispatcherIndex() == 11, "story-157: RatchetV2BatchNFTMinter index");
+        uint256[] memory row = mintPageView.getData(deployer);
+        require(row[57 + 5] == 11 && row[57 + 1] == snap.price, "story-157: MintPageView row 11");
+
+        console.log("  RatchetTreasurySplit (index 11, 25% pot / 75% treasury):", address(ratchetTreasurySplit));
+        console.log("  mock treasury (MockTreasurySafe, owner = deployer):", address(ratchetTreasury));
+    }
+
+    function _ratchetTreasurySplitInputs(address deployer)
+        internal
+        view
+        returns (RatchetTreasurySplitWiring.Inputs memory)
+    {
+        return RatchetTreasurySplitWiring.Inputs({
+            owner: deployer,
+            nftMinter: nftMinterV2,
+            gate: stepLockGate,
+            lockableMinter: address(lockableMinter),
+            streamer: nudgeStreamerV2,
+            usdc: address(rewardToken),
+            treasury: address(ratchetTreasury),
+            nudgeSplit: RatchetTreasurySplitWiring.LOCAL_NUDGE_SPLIT
         });
     }
 

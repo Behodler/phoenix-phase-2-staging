@@ -1,4 +1,4 @@
-// Generated from sepolia.json on 2026-12-19T09:48:42.910Z
+// Generated from sepolia.json on 2026-12-21T11:03:02.163Z
 // Chain ID: 11155111 (sepolia)
 
 import { ContractAddresses } from './addresses';
@@ -79,6 +79,7 @@ export const sepoliaAddresses: ContractAddresses = {
   UniboostFLXV2: "0x0000000000000000000000000000000000000000",
   UniboostRatchetV2: "0x0000000000000000000000000000000000000000",
   RatchetV2BatchNFTMinter: "0x0000000000000000000000000000000000000000",
+  RatchetTreasurySplit: "0x0000000000000000000000000000000000000000",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 

@@ -1,4 +1,4 @@
-// Generated from local.json on 2026-12-19T09:48:42.878Z
+// Generated from local.json on 2026-12-21T11:03:02.004Z
 // Chain ID: 31337 (anvil)
 
 import { ContractAddresses } from './addresses';
@@ -79,6 +79,7 @@ export const anvilAddresses: ContractAddresses = {
   UniboostFLXV2: "0x91A1EeE63f300B8f41AE6AF67eDEa2e2ed8c3f79",
   UniboostRatchetV2: "0x11632F9766Ee9d9317F95562a6bD529652ead78f",
   RatchetV2BatchNFTMinter: "0x67Fc5Aa53440518DdbAd4B381fD4b86fFD77B776",
+  RatchetTreasurySplit: "0xe519389F8c262d4301Fd2830196FB7D0021daf59",
   BalancerLPMigrator: "0x0000000000000000000000000000000000000000",
 };
 

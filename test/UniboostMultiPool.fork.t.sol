@@ -5,6 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MultiPoolerV2} from "@yield-claim-nft/MultiPoolerV2.sol";
 import {Uniboost} from "@yield-claim-nft/dispatchers/Uniboost.sol";
+import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
 import {UniboostMultiPool} from "../script/UniboostMultiPool.s.sol";
 
 /// @dev The script with its I/O seams pinned: tolerance, per-row amounts, the BTC row and mode are injected, never
@@ -303,6 +304,10 @@ interface IUniboostV1Like {
     function setAuthorizedPooler(address pooler, bool authorized) external;
 }
 
+interface IReplaceDispatcher {
+    function replaceDispatcher(uint256 index, address newDispatcher) external;
+}
+
 interface INFTMinterLike {
     function nextIndex() external view returns (uint256);
     function configs(uint256 index) external view returns (address, uint256, uint256, bool);
@@ -550,9 +555,60 @@ contract UniboostMultiPoolV2ForkTest is Test {
         s.run();
     }
 
-    /// @dev Ratchet V2 key still a zero placeholder: the donationSplit guard alone refuses it.
-    function test_fork_revert_donationSplit100_underPoolRowKey() public {
+    // ---------------------------------------------------------------- story 157: RatchetTreasurySplit at index 11
+
+    function _swapInSplitter() internal returns (address splitter) {
+        vm.startPrank(OWNER);
+        RatchetTreasurySplit r = new RatchetTreasurySplit(USDC, OWNER);
+        r.setMinter(NFT);
+        r.setRecipient(ratchetV2.recipient());
+        r.setNudgeStreamer(ratchetV2.nudgeStreamer());
+        IReplaceDispatcher(NFT).replaceDispatcher(11, address(r));
+        vm.stopPrank();
+        splitter = address(r);
+    }
+
+    /// @dev Story 157: the live index-11 splitter under a pool-row key is refused by address (before any Uniboost view,
+    ///      which the splitter does not implement), even with no RatchetTreasurySplit book key yet.
+    function test_fork_revert_liveIndex11StockRatchetUnderPoolRowKey_noBookKey() public {
         _wireV2(true);
+        s.setBookPrefix(_key("UniboostFLXV2", address(ratchetV2)));
+        vm.expectRevert(bytes("preflight: UniboostFLXV2 is the live index-11 dispatcher - index 11 is never a pool row"));
+        s.run();
+    }
+
+    function test_fork_revert_liveIndex11SplitterUnderPoolRowKey() public {
+        _wireV2(true);
+        address splitter = _swapInSplitter();
+        s.setBookPrefix(_key("UniboostEYEV2", splitter));
+        vm.expectRevert(bytes("preflight: UniboostEYEV2 is the live index-11 dispatcher - index 11 is never a pool row"));
+        s.run();
+    }
+
+    function test_fork_revert_bookRatchetTreasurySplitUnderPoolRowKey() public {
+        _wireV2(true);
+        address splitter = _swapInSplitter();
+        s.setBookPrefix(string.concat(_key("UniboostSCXV2", splitter), _key("RatchetTreasurySplit", splitter)));
+        vm.expectRevert(bytes("preflight: UniboostSCXV2 is the book's RatchetTreasurySplit - index 11 is never a pool row"));
+        s.run();
+    }
+
+    /// @dev Story 157: after the swap the normal run still pools the V2 rows and never touches index 11.
+    function test_fork_afterSplitterSwap_v2RowsStillPool() public {
+        _wireV2(true);
+        address splitter = _swapInSplitter();
+        _mint(8, 2);
+        s.setBookPrefix(string.concat(_patchedBook(), _key("RatchetTreasurySplit", splitter)));
+        s.run();
+        assertGe(s.lastPoolCount(), 1, "EYE V2 row pooled");
+        assertEq(IERC20(USDC).balanceOf(splitter), 0, "the splitter holds nothing and is never pooled");
+    }
+
+    /// @dev Ratchet V2 key still a zero placeholder: the donationSplit guard alone refuses it. Story 157: with index
+    ///      11 registered the (earlier) live-index-11 address check refuses it first, so this pins the split guard on
+    ///      its own with the indices NOT yet registered (nothing live at 11 to compare against).
+    function test_fork_revert_donationSplit100_underPoolRowKey() public {
+        _wireV2(false);
         s.setBookPrefix(_key("UniboostFLXV2", address(ratchetV2)));
         vm.expectRevert(
             bytes("preflight: UniboostFLXV2 has donationSplit 100 (Ratchet-like) - refusing it as a pool row")

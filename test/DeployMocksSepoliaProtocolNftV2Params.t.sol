@@ -17,6 +17,9 @@ import {NudgeStreamerV2} from "nft-staking/NudgeStreamerV2.sol";
 import {IStepLockMinter} from "nft-staking/interfaces/IStepLockMinter.sol";
 import {MockRewardToken} from "../src/mocks/MockRewardToken.sol";
 import {ProtocolNftV2LocalWiring as W} from "../script/helpers/ProtocolNftV2LocalWiring.sol";
+import {RatchetTreasurySplitWiring as RW} from "../script/helpers/RatchetTreasurySplitWiring.sol";
+import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
+import {MockTreasurySafe} from "../src/mocks/MockTreasurySafe.sol";
 
 /// @dev Uniboost's constructor only reads token0/token1 of its pool.
 contract PnV2PairStub {
@@ -55,12 +58,16 @@ contract PnV2LockableStub {
     }
 }
 
-/// @title  DeployMocksSepoliaProtocolNftV2ParamsTest  (story 154)
+/// @title  DeployMocksSepoliaProtocolNftV2ParamsTest  (story 154; Phase 11.24 added by story 157)
 /// @notice Pins the protocol-nft-v2 layout DeployMocksSepolia (and DeployMocks) Phase 11.23 wire through
 ///         `ProtocolNftV2LocalWiring`, by running the library's steps in the scripts' order against a fixture
 ///         shaped like mainnet before the cutover (indices 1-7, V1 prices 11.027061 / 11.040297 / 11.160141
 ///         USDC at 2 bp, 6/7 disabled, StepLockGate accepting 1/2/3, MultiPoolerV2 live). It also pins that the
 ///         two scripts make the same library calls in the same order (parity, read from source).
+///         Story 157: Phase 11.24 then replaces the stock Ratchet V2 (split 100) at index 11 with RatchetTreasurySplit
+///         (25% pot / 75% treasury). The Phase 11.23 assertions below (`test_endState`,
+///         `test_ratchetV2SendsEverythingToTheStream`) pin the INTERMEDIATE state after 11.23 only; the mock chains'
+///         FINAL index 11 is the splitter, pinned by the `test_swap*` tests.
 contract DeployMocksSepoliaProtocolNftV2ParamsTest is Test {
     address internal owner;
     MockRewardToken internal usdc;
@@ -154,6 +161,200 @@ contract DeployMocksSepoliaProtocolNftV2ParamsTest is Test {
         W.checkRatchetV2BatchMinter(rb, nft);
         W.requireEndState(t, d);
     }
+
+    // ------------------------------------------------------------------ story 157: Phase 11.24
+
+    function _swapInputs(address treasury, uint256 split) internal view returns (RW.Inputs memory) {
+        return RW.Inputs({
+            owner: owner,
+            nftMinter: nft,
+            gate: gate,
+            lockableMinter: address(lockable),
+            streamer: streamer,
+            usdc: address(usdc),
+            treasury: treasury,
+            nudgeSplit: split
+        });
+    }
+
+    /// @dev Phase 11.24 in the scripts' order, after the full Phase 11.23 run.
+    function _runSwap(address treasury, uint256 split)
+        internal
+        returns (W.Deployed memory d, RW.Snapshot memory snap, RatchetTreasurySplit r)
+    {
+        (d,,) = _run();
+        RW.Inputs memory t = _swapInputs(treasury, split);
+        snap = RW.snapshot(t);
+        RW.requireStreamReady(t);
+        r = RW.deployAndWire(t, snap);
+        RW.swap(t, r);
+        RW.requireEndState(t, snap, r);
+    }
+
+    function test_swapParametersArePinned() public pure {
+        assertEq(RW.RATCHET_V2_INDEX, 11);
+        assertEq(RW.STOCK_RATCHET_V2_SPLIT, 100, "the stock Ratchet V2 being replaced is split 100");
+        assertEq(RW.LOCAL_NUDGE_SPLIT, 25, "mock chains: 25% pot / 75% treasury");
+    }
+
+    function test_swapEndState() public {
+        address treasury = address(new MockTreasurySafe(owner));
+        (W.Deployed memory d, RW.Snapshot memory snap, RatchetTreasurySplit r) = _runSwap(treasury, 25);
+        assertEq(address(snap.oldRatchetV2), address(d.ratchetV2), "snapshot read the stock Ratchet V2");
+        (address d11, uint256 p11, uint256 g11, bool dis11) = nft.configs(11);
+        assertEq(d11, address(r), "index 11 is the splitter");
+        assertEq(p11, 11_027_061, "price carried over");
+        assertEq(g11, 1, "growth carried over");
+        assertFalse(dis11, "still enabled");
+        assertEq(nft.nextIndex(), 12, "no new index");
+        assertEq(nft.dispatcherToIndex(address(d.ratchetV2)), 0, "old Ratchet V2 de-indexed");
+        assertEq(r.nudgeSplit(), 25);
+        assertEq(r.treasury(), treasury);
+        assertEq(r.recipient(), address(lockable));
+        assertEq(r.nudgeStreamer(), address(streamer));
+        assertEq(r.owner(), owner);
+        assertEq(r.name(), d.ratchetV2.name(), "metadata copied from the stock Ratchet V2");
+        assertEq(r.image(), d.ratchetV2.image());
+        assertEq(r.description(), d.ratchetV2.description());
+        assertTrue(gate.acceptedIndex(11), "gate acceptance carries over (per index)");
+        (uint256 dur,,,) = streamer.streams(address(lockable), address(usdc));
+        assertEq(dur, 30 days, "stream untouched (no registerStream)");
+    }
+
+    function test_swapSplitsEachMint25PotAnd75Treasury() public {
+        address treasury = address(new MockTreasurySafe(owner));
+        (,, RatchetTreasurySplit r) = _runSwap(treasury, 25);
+        uint256 p = 11_027_061;
+        address who = makeAddr("minter");
+        usdc.mint(who, p);
+        uint256 pot0 = usdc.balanceOf(address(streamer)) + usdc.balanceOf(address(lockable));
+        uint256 owner0 = usdc.balanceOf(owner);
+        vm.startPrank(who);
+        usdc.approve(address(nft), p);
+        nft.mint(11, who);
+        vm.stopPrank();
+        uint256 toTreasury = (p * 75) / 100;
+        assertEq(usdc.balanceOf(treasury), toTreasury, "75% (floored) to the treasury");
+        assertEq(
+            usdc.balanceOf(address(streamer)) + usdc.balanceOf(address(lockable)) - pot0,
+            p - toTreasury,
+            "25% (plus rounding dust) to the nudge stream"
+        );
+        assertEq(usdc.balanceOf(address(r)), 0, "the splitter retains nothing");
+        assertEq(nft.balanceOf(who, 11), 1, "the buyer got id 11");
+        assertEq(usdc.balanceOf(owner), owner0, "nothing to the owner");
+    }
+
+    function test_swapTreasuryUnsetModeSendsEverythingToThePot() public {
+        (,, RatchetTreasurySplit r) = _runSwap(address(0), 100);
+        assertEq(r.treasury(), address(0));
+        assertEq(r.nudgeSplit(), 100);
+        uint256 p = 11_027_061;
+        address who = makeAddr("minter");
+        usdc.mint(who, p);
+        uint256 pot0 = usdc.balanceOf(address(streamer)) + usdc.balanceOf(address(lockable));
+        vm.startPrank(who);
+        usdc.approve(address(nft), p);
+        nft.mint(11, who);
+        vm.stopPrank();
+        assertEq(usdc.balanceOf(address(streamer)) + usdc.balanceOf(address(lockable)) - pot0, p, "100% to the pot");
+        assertEq(usdc.balanceOf(address(r)), 0);
+    }
+
+    function test_swapRefusesEoaTreasury() public {
+        vm.expectRevert("story-157: treasury has no code (must be a Safe / contract)");
+        this.swapConfig(_swapInputs(makeAddr("eoa"), 25));
+    }
+
+    function test_swapRefusesOwnerTreasury() public {
+        vm.expectRevert("story-157: treasury is the owner");
+        this.swapConfig(_swapInputs(owner, 25));
+    }
+
+    function test_swapRefusesSplitAbove100() public {
+        address treasury = address(new MockTreasurySafe(owner));
+        vm.expectRevert("story-157: nudgeSplit > 100");
+        this.swapConfig(_swapInputs(treasury, 101));
+    }
+
+    function test_swapRefusesUnsetTreasuryWithASplit() public {
+        vm.expectRevert("story-157: treasury unset requires nudgeSplit 100");
+        this.swapConfig(_swapInputs(address(0), 25));
+    }
+
+    function test_swapEndStateRejectsAMovedPrice() public {
+        address treasury = address(new MockTreasurySafe(owner));
+        (, RW.Snapshot memory snap, RatchetTreasurySplit r) = _runSwap(treasury, 25);
+        snap.price += 1;
+        vm.expectRevert("story-157: index 11 price/growth/disabled moved");
+        this.swapEndState(_swapInputs(treasury, 25), snap, r);
+    }
+
+    function swapConfig(RW.Inputs memory t) external view {
+        RW.requireConfig(t);
+    }
+
+    function swapEndState(RW.Inputs memory t, RW.Snapshot memory snap, RatchetTreasurySplit r) external view {
+        RW.requireEndState(t, snap, r);
+    }
+
+    /// @dev Parity: DeployMocks and DeployMocksSepolia make the same Phase 11.24 library calls in the same order, and
+    ///      neither calls registerStream / setHook inside the phase. Both run Phase 11.24 after Phase 11.23.
+    function test_scriptsMirrorEachOtherSwapPhase() public view {
+        string[7] memory seq = [
+            "new MockTreasurySafe(deployer)",
+            "RatchetTreasurySplitWiring.snapshot(t)",
+            "RatchetTreasurySplitWiring.requireStreamReady(t)",
+            "RatchetTreasurySplitWiring.deployAndWire(t, snap)",
+            "_trackDeployment(\"RatchetTreasurySplit\"",
+            "RatchetTreasurySplitWiring.swap(t, ratchetTreasurySplit)",
+            "RatchetTreasurySplitWiring.requireEndState(t, snap, ratchetTreasurySplit)"
+        ];
+        string[2] memory files = ["script/DeployMocks.s.sol", "script/DeployMocksSepolia.s.sol"];
+        for (uint256 f; f < 2; ++f) {
+            string memory src = vm.readFile(files[f]);
+            uint256 p23 = _indexOf(src, "_deployProtocolNftV2(deployer);", 0);
+            uint256 p24 = _indexOf(src, "_deployRatchetTreasurySplit(deployer);", 0);
+            assertTrue(p23 != type(uint256).max && p24 != type(uint256).max && p24 > p23, "11.24 runs after 11.23");
+            string memory body = _between(src, "function _deployRatchetTreasurySplit(", "function _ratchetTreasurySplitInputs(");
+            uint256 last;
+            for (uint256 i; i < seq.length; ++i) {
+                uint256 at = _indexOf(body, seq[i], last);
+                assertTrue(at != type(uint256).max, string.concat(files[f], " misses / reorders: ", seq[i]));
+                last = at + 1;
+            }
+            string[3] memory forbidden = ["registerStream", "setHook", "rescueERC20"];
+            for (uint256 i; i < 3; ++i) {
+                assertEq(
+                    _indexOf(body, forbidden[i], 0), type(uint256).max, string.concat(files[f], ": ", forbidden[i])
+                );
+            }
+            string memory inputs = _between(src, "function _ratchetTreasurySplitInputs(", "/// @dev");
+            assertTrue(
+                _indexOf(inputs, "nudgeSplit: RatchetTreasurySplitWiring.LOCAL_NUDGE_SPLIT", 0) != type(uint256).max,
+                string.concat(files[f], ": split is not LOCAL_NUDGE_SPLIT")
+            );
+            assertTrue(
+                _indexOf(inputs, "treasury: address(ratchetTreasury)", 0) != type(uint256).max,
+                string.concat(files[f], ": treasury is not the mock treasury contract")
+            );
+        }
+    }
+
+    function _between(string memory src, string memory from, string memory to) internal pure returns (string memory) {
+        uint256 start = _indexOf(src, from, 0);
+        require(start != type(uint256).max, string.concat("missing: ", from));
+        uint256 end = _indexOf(src, to, start + 1);
+        require(end != type(uint256).max, string.concat("missing: ", to));
+        bytes memory s = bytes(src);
+        bytes memory out = new bytes(end - start);
+        for (uint256 i; i < out.length; ++i) {
+            out[i] = s[start + i];
+        }
+        return string(out);
+    }
+
+    // ------------------------------------------------------------------ story 154: Phase 11.23
 
     function test_parametersArePinned() public pure {
         assertEq(W.EYE_V2_INDEX, 8);

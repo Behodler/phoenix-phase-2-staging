@@ -35,7 +35,10 @@ import {ViewRouter} from "../src/views/ViewRouter.sol";
 ///           4. a V2 id cannot be staked: every V1 staker's `stakedId` is its V1 index and a V2-only holder's
 ///              `stake` reverts; a V2 id burns on Bonfire;
 ///           5. Ratchet V2 (index 11, direct and via RatchetV2BatchNFTMinter): 100% of the price reaches the
-///              stream / lockable minter and the Uniboost retains nothing;
+///              stream / lockable minter and the Uniboost retains nothing. Story 157: once DeployMocks Phase 11.24
+///              has swapped `RatchetTreasurySplit` in at index 11, the step instead asserts that pot + treasury
+///              receive 100% of the price and that neither the splitter nor the retired Uniboost retains anything
+///              (the exact 25/75 split is AcceptRatchetTreasurySplitLocal's job);
 ///           6. one NEW lock of ids [8, 9, 10, 11] x [1, 1, 1, 1] on StepLockGate: reserved 4, one id-8 burned at
 ///              once, ids 9/10/11 escrowed;
 ///           7. MintPageView (via ViewRouter, page keccak256("mint")) rows 8-11 at offsets 39/45/51/57 read the
@@ -56,6 +59,8 @@ contract AcceptProtocolNftV2Local is Script {
     ViewRouter internal viewRouter;
     Uniboost[NUM] internal v2;
     Uniboost internal ratchetV2;
+    /// @dev Story 157: the RatchetTreasurySplit at index 11 after Phase 11.24 (address(0) on an older anvil).
+    address internal ratchetSplit;
     NFTStakerDepletionV2[NUM] internal stakers;
     BatchNFTMinter[NUM] internal batchMinters;
     BatchNFTMinter internal ratchetV2Batch;
@@ -119,8 +124,18 @@ contract AcceptProtocolNftV2Local is Script {
             (address d,,,) = nft.configs(8 + i);
             require(d == address(v2[i]), "index 8/9/10 is not its V2 Uniboost - Phase 11.23 did not run");
         }
+        if (vm.keyExistsJson(json, ".contracts.RatchetTreasurySplit.address")) {
+            ratchetSplit = _addr(json, "RatchetTreasurySplit");
+        }
         (address d11,,,) = nft.configs(RATCHET_V2_INDEX);
-        require(d11 == address(ratchetV2), "index 11 is not Ratchet V2 - Phase 11.23 did not run");
+        if (d11 != address(ratchetV2)) {
+            require(
+                ratchetSplit != address(0) && d11 == ratchetSplit,
+                "index 11 is neither Ratchet V2 nor the RatchetTreasurySplit - Phase 11.23/11.24 did not run"
+            );
+        } else {
+            ratchetSplit = address(0); // Phase 11.24 not run on this chain: index 11 is still the stock Ratchet V2
+        }
         console.log("NFTMinterV2:", address(nft));
         console.log("StepLockGate:", address(gate));
     }
@@ -264,6 +279,10 @@ contract AcceptProtocolNftV2Local is Script {
     }
 
     function _step5RatchetV2AllToStream() internal {
+        if (ratchetSplit != address(0)) {
+            _step5RatchetSplitAllAccountedFor();
+            return;
+        }
         require(ratchetV2.donationSplit() == 100, "Ratchet V2 split is not 100");
         require(usdc.balanceOf(address(ratchetV2)) == 0, "Ratchet V2 starts holding USDC");
         uint256 p = _price(RATCHET_V2_INDEX);
@@ -285,6 +304,38 @@ contract AcceptProtocolNftV2Local is Script {
         require(_potUsdc() - pot0 == paid, "Ratchet V2 batch did not send 100% to the stream");
         require(usdc.balanceOf(address(ratchetV2)) == 0, "Ratchet V2 retained USDC after a batch");
         console.log("5. Ratchet V2 mint (direct + batch): 100% to the stream, Uniboost retains 0");
+    }
+
+    /// @dev Story 157: index 11 is the RatchetTreasurySplit. Every USDC of the price reaches the pot or the treasury.
+    function _step5RatchetSplitAllAccountedFor() internal {
+        (bool ok, bytes memory ret) = ratchetSplit.staticcall(abi.encodeWithSignature("treasury()"));
+        require(ok, "RatchetTreasurySplit.treasury() failed");
+        address treasury = abi.decode(ret, (address));
+        require(treasury != OWNER, "treasury is the mainnet OWNER");
+        uint256 p = _price(RATCHET_V2_INDEX);
+        uint256 pot0 = _potUsdc();
+        uint256 t0 = treasury == address(0) ? 0 : usdc.balanceOf(treasury);
+        _mint(minter, RATCHET_V2_INDEX);
+        uint256 t1 = treasury == address(0) ? 0 : usdc.balanceOf(treasury);
+        require((_potUsdc() - pot0) + (t1 - t0) == p, "Ratchet V2 (split) mint: pot + treasury != price");
+        require(usdc.balanceOf(ratchetSplit) == 0, "RatchetTreasurySplit retained USDC");
+        require(usdc.balanceOf(address(ratchetV2)) == 0, "retired Ratchet V2 Uniboost holds USDC");
+
+        require(ratchetV2Batch.dispatcherIndex() == RATCHET_V2_INDEX, "RatchetV2BatchNFTMinter index");
+        uint256 budget = _price(RATCHET_V2_INDEX) * 3;
+        usdc.mint(locker, budget);
+        pot0 = _potUsdc();
+        t0 = treasury == address(0) ? 0 : usdc.balanceOf(treasury);
+        vm.startPrank(locker);
+        usdc.approve(address(ratchetV2Batch), budget);
+        uint256 paid = ratchetV2Batch.batchMint(2, locker, budget, 0);
+        usdc.approve(address(ratchetV2Batch), 0);
+        vm.stopPrank();
+        t1 = treasury == address(0) ? 0 : usdc.balanceOf(treasury);
+        require(nft.balanceOf(locker, RATCHET_V2_INDEX) == 2, "Ratchet V2 batch mint did not deliver 2");
+        require((_potUsdc() - pot0) + (t1 - t0) == paid, "Ratchet V2 (split) batch: pot + treasury != paid");
+        require(usdc.balanceOf(ratchetSplit) == 0, "RatchetTreasurySplit retained USDC after a batch");
+        console.log("5. Ratchet V2 (RatchetTreasurySplit, story 157) mint direct + batch: pot + treasury = 100%");
     }
 
     function _step6LockV2AndRatchetV2() internal {

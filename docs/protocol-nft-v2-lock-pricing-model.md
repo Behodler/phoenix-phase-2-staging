@@ -244,6 +244,65 @@ The deflation lands when `buyAndBurn` executes, not at mint.
 
 ---
 
+### 3.5 Ratchet V2 with a treasury split (`nudgeSplit < 100`, phStaging2:157)
+
+phStaging2:157 can swap index 11 from the stock Uniboost to `RatchetTreasurySplit` (yield-claim-nft:058) with
+`replaceDispatcher(11, …)`. Index 11 keeps its price (start 11.027061) and its 1 bp growth, so §3.1 does not change:
+the 2 : 1 Ratchet V2 : EYE V2 price equalisation, and the order in which SCX V2 and FLX V2 join, stay the same. What
+changes is where each Ratchet V2 mint's USDC goes. `nudgeSplit` percent goes to the nudge pot, as before. The rest
+goes to the treasury Safe, which leaves the protocol. **This section only documents the effect. Prices are not
+re-tuned here.** The swap can also land in treasury-unset mode (split 100, no treasury). That mode behaves exactly
+like the stock Ratchet V2, and everything above applies unchanged.
+
+Let `s = nudgeSplit / 100`. Every Ratchet V2 pot figure in §3.2–§3.4 scales linearly by `s`. The treasury share never
+reaches the pot.
+
+| `nudgeSplit` | Pot inflow per Ratchet V2 (at 11.027) | As steps (÷ 18.72) | **Self-funding** (share of the step it reserves) | Treasury per mint |
+|---|---|---|---|---|
+| 100 (stock / unset mode) | 11.027 USDC | 0.589 | **59%** | 0 |
+| 75 | 8.270 USDC | 0.442 | **44%** | 2.757 USDC |
+| 50 | 5.514 USDC | 0.295 | **29%** (same as a V2 protocol token) | 5.514 USDC |
+| 25 (the planned split) | 2.757 USDC | 0.147 | **15%** | 8.270 USDC |
+| 0 | 0 | 0 | **0%** (same as locking a V1 NFT) | 11.027 USDC |
+
+At the planned 25, a Ratchet V2 lock goes from 59% self-funding to about 15%. It then funds the pot *less* than an
+EYE/SCX/FLX V2 lock (29%), although it is still the cheapest NFT to lock with (§3.1). The §3.1 remark that "the
+cheapest accepted NFT is also the one that funds the pot most" no longer holds below `nudgeSplit = 50`. Lockers
+will still pick Ratchet V2 on price. The pot then fills more slowly per lock than the protocol-nft-v2 design assumed
+(design §2.4 / §3.3).
+
+**Lock lifetime (§3.3).** The release rate tracks the trailing 30 days of donations. So:
+
+- **One lock moves it less.** Locking R = 10 with fresh Ratchet V2 adds `110.3 · s` USDC to the buffer. At 25 that is
+  27.6 USDC, about +0.92 USDC/day (+1.6% of today's ~56/day), against +3.7 USDC/day at the stock split. That is
+  less than an EYE V2 lock adds (+1.8 USDC/day).
+- **The mix of mint volume moves it the other way now.** At the stock split, moving mint volume onto Ratchet V2
+  doubled that volume's pot contribution. At 25, the same move halves it compared with V2 protocol tokens (25% vs
+  50%). If fresh Ratchet V2 mints become the main pot source, the rate from them is `s` times the §3.3 assumption.
+  Lifetimes stretch by about `1/s` for that share of the rate: about 4× at 25.
+- **Longer lifetimes are not a fault either.** The pot fills more slowly, so public batches come less often and a
+  lock holder has longer to claim. `maxReservedSteps = 10` and the 1-hour relock cooldown still bound any one holder.
+
+**phUSD supply (§3.4).** The treasury share is USDC leaving the protocol. It mints no phUSD and burns none. Only the
+pot share goes through the LSP batch, so Ratchet V2's Δ phUSD per minted dollar is `s · (ratio / discountPercent −
+1 / price)`:
+
+| `nudgeSplit` | Δ phUSD per $ at $1.00 | Δ phUSD per $ at $0.88 |
+|---|---|---|
+| 100 | 0.000 | −0.136 |
+| 25 | 0.000 | −0.034 |
+| 0 | 0.000 | 0.000 |
+
+So a treasury split is never inflationary. It only reduces how deflationary a Ratchet V2 mint is below peg.
+
+**Inflation guard 4 (§5)** assumed `donationSplit == 100`. After the swap, index 11 is a `RatchetTreasurySplit`,
+which has no `donationSplit`. Its equivalent is `nudgeSplit`, and any value in 0..100 is safe for supply (above).
+What the guard protected was "no share escapes the pot". That is now a deliberate, owner-set treasury share, and
+`RatchetTreasurySplit` enforces it on chain: the treasury is never `owner()`, and nothing is retained or pooled on
+the dispatcher. The swap's end-state checks (`script/SwapRatchetV2TreasurySplitMainnet.s.sol`) replace guard 4 for
+index 11: no-op `DefaultDispatchHook`, the configured split and treasury, treasury ≠ OWNER, and nothing held on
+the splitter.
+
 ## 4. Recommendation (needs the human's sign-off where it deviates from D2; it does not)
 
 **Start prices and growth: confirm D2.**
@@ -322,3 +381,6 @@ keep them. A change that breaks one reopens the protocol-token phUSD leak (desig
    either value must assert the inequality.
 4. **Ratchet V2 `donationSplit == 100`.** Index 11's Uniboost donates the whole price to the nudge stream, so
    nothing is pooled and no share escapes the pot. (Uniboost bounds the setter at `≤ 100`.)
+   *phStaging2:157:* once index 11 is swapped to `RatchetTreasurySplit`, this guard applies to the retired stock
+   Uniboost only. Index 11's split is then `nudgeSplit` (owner-set, 0..100), and part of each mint goes to the treasury
+   by design. See §3.5 for the effect and for the checks that replace this guard.
