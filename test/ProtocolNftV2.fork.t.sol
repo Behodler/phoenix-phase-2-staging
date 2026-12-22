@@ -14,12 +14,24 @@ import {ForkBook} from "./helpers/ForkBook.sol";
 ///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override. Story 158: the
 ///      default book is the real one with 156's and 157's keys forced back to zero, so the rehearsal keeps testing the
 ///      pre-broadcast path after the human broadcasts.
+///
+///      Story 159 adds the rehearsal mode: broadcast mode (nonce guard, progress writes) with OWNER pranked instead of a
+///      signer. A real broadcast spends one OWNER nonce per tx, a prank only per CREATE, so the rehearsal advances the
+///      nonce itself: the CREATE nonces and addresses it plans are the ones a real broadcast from this block would use.
+///      OWNER's pending nonce is the fork's own unless a test sets it: the live value must never reach a pinned fork.
 contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
     string internal progressPath;
     string internal bookOverride;
     bool internal preview = true;
     address internal sender;
     bool internal creditOwnerAfterTx;
+    bool internal rehearsal;
+    bool internal writeProgress;
+    bool internal snapshotStops;
+    uint256 internal nonceAtTxStart;
+    uint256[] internal stopIds;
+    bool internal pendingNonceSet;
+    uint256 internal pendingNonce;
 
     function setProgressPath(string memory p) external {
         progressPath = p;
@@ -27,6 +39,32 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
 
     function setBook(string memory b) external {
         bookOverride = b;
+    }
+
+    /// @dev Broadcast mode without a signer. `write` turns the progress-file writes on.
+    function setRehearsal(bool write) external {
+        preview = false;
+        sender = OWNER;
+        rehearsal = true;
+        writeProgress = write;
+    }
+
+    /// @dev Snapshot the chain after every tx: `stops()[k]` is the state a broadcast stopped after k + 1 txs leaves.
+    function setSnapshotStops() external {
+        snapshotStops = true;
+    }
+
+    function stops() external view returns (uint256[] memory) {
+        return stopIds;
+    }
+
+    function setPendingNonce(uint256 n) external {
+        pendingNonceSet = true;
+        pendingNonce = n;
+    }
+
+    function createNonce(string memory key) external view returns (uint256) {
+        return createNonceOf[keccak256(bytes(key))];
     }
 
     function setBroadcastAs(address s) external {
@@ -59,13 +97,33 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
         return OWNER.balance;
     }
 
-    function _progressWriteEnabledFromEnv() internal pure override returns (bool) {
-        return false;
+    function _progressWriteEnabledFromEnv() internal view override returns (bool) {
+        return writeProgress;
+    }
+
+    function _ownerPendingNonce() internal view override returns (uint256) {
+        return pendingNonceSet ? pendingNonce : vm.getNonce(OWNER);
+    }
+
+    function _gasPriceFromEnv() internal view override returns (uint256) {
+        return rehearsal ? block.basefee * 2 : super._gasPriceFromEnv();
+    }
+
+    function _startTx() internal override {
+        if (!rehearsal) return super._startTx();
+        nonceAtTxStart = vm.getNonce(OWNER);
+        vm.startPrank(OWNER);
     }
 
     /// @dev Fault injection: credit 1 wei to OWNER after a tx, to prove the per-tx invariant fires.
     function _stopTx() internal override {
-        super._stopTx();
+        if (rehearsal) {
+            vm.stopPrank();
+            vm.setNonce(OWNER, uint64(nonceAtTxStart + 1));
+        } else {
+            super._stopTx();
+        }
+        if (snapshotStops) stopIds.push(vm.snapshotState());
         if (creditOwnerAfterTx) vm.deal(OWNER, OWNER.balance + 1);
     }
 }
@@ -542,6 +600,358 @@ contract ProtocolNftV2ForkTest is Test {
         assertEq(again.txCount(), 1, "only the missing disable is sent");
         (,,, bool d2) = IFNFTMinter(NFT_MINTER).configs(2);
         assertTrue(d2);
+    }
+
+    // ------------------------------------------------------------------ resume after a partial broadcast (story 159)
+
+    /// @dev What the broadcast's local pass planned from this block. Kept in memory, so it survives a state revert.
+    struct Plan {
+        uint256 firstNonce;
+        uint256 fresh; // snapshot: nothing sent
+        uint256[] stops; // stops[k]: snapshot after k + 1 txs
+        address[6] at;
+        uint256[6] nonces;
+    }
+
+    function _keys() internal pure returns (string[6] memory) {
+        return [
+            "UniboostEYEV2",
+            "UniboostSCXV2",
+            "UniboostFLXV2",
+            "UniboostRatchetV2",
+            "RatchetV2BatchNFTMinter",
+            "MintPageView"
+        ];
+    }
+
+    function _created(ProtocolNftV2Harness h) internal view returns (address[6] memory) {
+        return [
+            h.v2At(0),
+            h.v2At(1),
+            h.v2At(2),
+            address(h.ratchetV2()),
+            address(h.ratchetV2BatchMinter()),
+            address(h.mintPageView())
+        ];
+    }
+
+    /// @dev Run the whole cutover in rehearsal mode, snapshotting after every tx. Writes no progress file, so no
+    ///      `vm.serialize*` state exists when a later harness writes one.
+    function _plan() internal returns (Plan memory p) {
+        p.firstNonce = vm.getNonce(OWNER);
+        p.fresh = vm.snapshotState();
+        ProtocolNftV2Harness h = new ProtocolNftV2Harness();
+        h.setProgressPath(MISSING_PROGRESS);
+        h.setRehearsal(false);
+        h.setSnapshotStops();
+        h.run();
+        p.stops = h.stops();
+        p.at = _created(h);
+        string[6] memory keys = _keys();
+        for (uint256 i; i < 6; i++) {
+            p.nonces[i] = h.createNonce(keys[i]);
+            assertEq(p.at[i], vm.computeCreateAddress(OWNER, p.nonces[i]), "planned address is OWNER's CREATE");
+        }
+        assertEq(p.stops.length, 42, "42 planned txs");
+    }
+
+    /// @dev Put the chain where a broadcast that stopped after `sent` txs leaves it.
+    function _stopAfter(Plan memory p, uint256 sent) internal {
+        assertTrue(vm.revertToState(sent == 0 ? p.fresh : p.stops[sent - 1]), "snapshot restored");
+        assertEq(vm.getNonce(OWNER), p.firstNonce + sent, "one OWNER nonce per tx sent");
+    }
+
+    /// @dev An entry as the script's local pass writes it: `deployed` false until the confirmer sees live code.
+    function _plannedEntry(string memory key, address a, uint256 nonce) internal pure returns (string memory) {
+        return string.concat(
+            '"', key, '":{"address":"', vm.toString(a), '","createNonce":', vm.toString(nonce), ',"deployed":false}'
+        );
+    }
+
+    function _progressWith(string memory entries) internal pure returns (string memory) {
+        return string.concat('{"chainId":1,"deploymentStatus":"pending","configSteps":[],"contracts":{', entries, "}}");
+    }
+
+    /// @dev The file the local pass leaves behind: all six CREATEs, whether or not they were ever sent.
+    function _plannedProgress(Plan memory p) internal pure returns (string memory) {
+        string memory entries;
+        string[6] memory keys = _keys();
+        for (uint256 i; i < 6; i++) {
+            entries = string.concat(entries, i == 0 ? "" : ",", _plannedEntry(keys[i], p.at[i], p.nonces[i]));
+        }
+        return _progressWith(entries);
+    }
+
+    function _scratch(string memory name) internal pure returns (string memory) {
+        return string.concat("server/deployments/progress.protocol-nft-v2.forktest-159-", name, ".json");
+    }
+
+    function _resume(string memory path) internal returns (ProtocolNftV2Harness h) {
+        h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.setRehearsal(false);
+    }
+
+    function _expectInFlight(uint256 nonce, uint256 pending) internal {
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "OWNER has a transaction in flight at nonce ",
+                    vm.toString(nonce),
+                    " (pending nonce ",
+                    vm.toString(pending),
+                    "). Wait for it to be mined, or replace it, then re-run. Do NOT delete the progress file."
+                )
+            )
+        );
+    }
+
+    /// @notice The audit's case (pps76l1): six CREATEs recorded, the broadcast stopped after tx 8. EYE V2 is wired, SCX
+    ///         V2 is half wired, and the other four recorded addresses have no code. The resume just finishes.
+    function test_fork_resume_stoppedAfterTx8_sendsRemaining34() public {
+        uint256[16] memory before = _ownerState();
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        for (uint256 i; i < 6; i++) {
+            assertEq(p.at[i].code.length > 0, i < 2, "only EYE V2 and SCX V2 landed");
+        }
+        string memory path = _scratch("tx8");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run(); // ends with _requireEndState
+        vm.removeFile(path);
+        assertEq(h.txCount(), 34, "only the unsent txs");
+        assertEq(h.deployedThisRun(), 4, "the four CREATEs that never landed");
+        assertEq(h.v2At(0), p.at[0], "EYE V2 adopted");
+        assertEq(h.v2At(1), p.at[1], "SCX V2 adopted");
+        assertEq(IFNFTMinter(NFT_MINTER).nextIndex(), 12);
+        _assertOwnerUnchanged(before);
+    }
+
+    /// @notice Six CREATEs recorded and not one tx sent (e.g. the first signature was rejected on the Ledger).
+    function test_fork_resume_nothingLanded_sendsAll42() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 0);
+        string memory path = _scratch("none");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 42);
+        assertEq(h.deployedThisRun(), 6);
+    }
+
+    /// @notice Every possible stopping point resumes with exactly the unsent txs, from the file as first written.
+    function test_fork_resume_everyStoppingPoint_finishes() public {
+        string memory path = _scratch("every");
+        // Deployed before the snapshots: each revert resets it, and 43 deployments would exceed the test gas limit.
+        ProtocolNftV2Harness h = _resume(path);
+        Plan memory p = _plan();
+        vm.writeFile(path, _plannedProgress(p));
+        for (uint256 left; left <= 42; left++) {
+            _stopAfter(p, 42 - left);
+            h.run();
+            assertEq(h.txCount(), left, "exactly the unsent txs");
+        }
+        vm.removeFile(path);
+    }
+
+    /// @notice The preview of a resume ignores the same entries, so it shows the human what the broadcast will send.
+    function test_fork_resume_previewAgreesWithBroadcast() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        string memory path = _scratch("preview");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 34);
+    }
+
+    /// @notice A tx really in flight: refused in both modes, naming the nonce to wait for.
+    function test_fork_resume_pendingNonceAhead_refuses() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        string memory path = _scratch("ahead");
+        vm.writeFile(path, _plannedProgress(p));
+        uint256 confirmed = p.firstNonce + 8;
+
+        ProtocolNftV2Harness h = _resume(path);
+        h.setPendingNonce(confirmed + 1);
+        _expectInFlight(confirmed, confirmed + 1);
+        h.run();
+
+        h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.setPendingNonce(confirmed + 1);
+        _expectInFlight(confirmed, confirmed + 1);
+        h.run();
+        vm.removeFile(path);
+    }
+
+    function test_fork_resume_pendingNonceBehind_refuses() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        string memory path = _scratch("behind");
+        vm.writeFile(path, _plannedProgress(p));
+        uint256 confirmed = p.firstNonce + 8;
+        ProtocolNftV2Harness h = _resume(path);
+        h.setPendingNonce(confirmed - 1);
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "The RPC is lagging: it reports OWNER's pending nonce as ",
+                    vm.toString(confirmed - 1),
+                    ", below the confirmed nonce ",
+                    vm.toString(confirmed),
+                    ". Retry, or use another RPC. Do NOT delete the progress file."
+                )
+            )
+        );
+        h.run();
+        vm.removeFile(path);
+    }
+
+    /// @notice Every CREATE landed, so every entry has code, but a CALL is still in flight: broadcast mode refuses.
+    ///         A preview signs nothing and has no entry in doubt, so it does not check.
+    function test_fork_resume_allCreatesLanded_callPending_refusesBroadcastOnly() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 39); // setPage sent; the three V1 disables remain
+        string memory path = _scratch("call");
+        vm.writeFile(path, _plannedProgress(p));
+        uint256 confirmed = p.firstNonce + 39;
+
+        ProtocolNftV2Harness h = _resume(path);
+        h.setPendingNonce(confirmed + 1);
+        _expectInFlight(confirmed, confirmed + 1);
+        h.run();
+
+        h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.setPendingNonce(confirmed + 1);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 3);
+    }
+
+    /// @notice A first run is guarded too: no progress file, but OWNER already has a tx in flight.
+    function test_fork_firstBroadcast_pendingNonceAhead_refuses() public {
+        uint256 confirmed = vm.getNonce(OWNER);
+        ProtocolNftV2Harness h = _resume(MISSING_PROGRESS);
+        h.setPendingNonce(confirmed + 2);
+        _expectInFlight(confirmed, confirmed + 2);
+        h.run();
+    }
+
+    /// @notice OWNER's nonce moved past every recorded CREATE and none has code (reverted or replaced): redeploy.
+    function test_fork_resume_createNonceConsumedWithoutCode_redeploysElsewhere() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 0);
+        vm.setNonce(OWNER, uint64(p.nonces[5] + 1));
+        string memory path = _scratch("consumed");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 42);
+        address[6] memory a = _created(h);
+        for (uint256 i; i < 6; i++) {
+            assertTrue(a[i] != p.at[i], "a new address");
+            assertGt(a[i].code.length, 0);
+            assertEq(p.at[i].code.length, 0, "the recorded address stays empty");
+        }
+    }
+
+    // ---- a recorded entry with no code that is still refused, with nothing in flight
+
+    /// @dev A codeless entry for SCX V2 at `a` / `nonce`: refused with `reason`.
+    function _expectEntryRefused(string memory name, string memory entry, string memory book, string memory reason)
+        internal
+    {
+        string memory path = _scratch(name);
+        vm.writeFile(path, _progressWith(entry));
+        ProtocolNftV2Harness h = _resume(path);
+        if (bytes(book).length > 0) h.setBook(book);
+        vm.expectRevert(bytes(string.concat("Progress names a UniboostSCXV2 with NO CODE, but ", reason)));
+        h.run();
+        vm.removeFile(path);
+    }
+
+    function test_fork_codelessEntry_withBookKey_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        address a = vm.computeCreateAddress(OWNER, n);
+        _expectEntryRefused(
+            "booked",
+            _plannedEntry("UniboostSCXV2", a, n),
+            ForkBook.force(ForkBook.beforeProtocolNftV2(ForkBook.real()), "UniboostSCXV2", a),
+            "the address book already holds it, so it was live. Refusing a double deployment: retry, or use another RPC. Do NOT delete the progress file."
+        );
+    }
+
+    function test_fork_codelessEntry_confirmedDeployed_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        _expectEntryRefused(
+            "deployed",
+            _entry("UniboostSCXV2", vm.computeCreateAddress(OWNER, n), n),
+            "",
+            "the confirmer saw it live (deployed = true). Refusing a double deployment: retry, or use another RPC. Do NOT delete the progress file."
+        );
+    }
+
+    function test_fork_codelessEntry_withoutCreateNonce_refuses() public {
+        address a = vm.computeCreateAddress(OWNER, vm.getNonce(OWNER));
+        _expectEntryRefused(
+            "nononce",
+            string.concat('"UniboostSCXV2":{"address":"', vm.toString(a), '","deployed":false}'),
+            "",
+            "it has no createNonce, which this script always writes. Restore the file as the script wrote it. Do NOT delete the progress file."
+        );
+    }
+
+    function test_fork_codelessEntry_addressNotFromItsNonce_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        _expectEntryRefused(
+            "mismatch",
+            _plannedEntry("UniboostSCXV2", vm.computeCreateAddress(OWNER, n + 1), n),
+            "",
+            "its address is not the one OWNER's createNonce gives. Restore the file as the script wrote it. Do NOT delete the progress file."
+        );
+    }
+
+    /// @notice The file a resume writes: ignored entries carry the new addresses and nonces, adopted ones are kept.
+    function test_fork_resume_progressFile_replacesIgnored_keepsAdopted() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        // Two unrelated OWNER txs since the stop, so the redeployed CREATEs land at other nonces than first recorded.
+        vm.setNonce(OWNER, uint64(p.firstNonce + 10));
+        string memory path = _scratch("progress");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.setRehearsal(true);
+        h.run();
+        string memory json = vm.readFile(path);
+        vm.removeFile(path);
+
+        address[6] memory a = _created(h);
+        string[6] memory keys = _keys();
+        for (uint256 i; i < 6; i++) {
+            string memory e = string.concat(".contracts.", keys[i]);
+            address at = vm.parseJsonAddress(json, string.concat(e, ".address"));
+            uint256 nonce = vm.parseJsonUint(json, string.concat(e, ".createNonce"));
+            assertEq(at, a[i], "the file names the contract in use");
+            assertEq(at, vm.computeCreateAddress(OWNER, nonce), "address and nonce agree");
+            assertFalse(vm.parseJsonBool(json, string.concat(e, ".deployed")), "only the confirmer sets deployed");
+            if (i < 2) {
+                assertEq(at, p.at[i], "adopted entry kept");
+                assertEq(nonce, p.nonces[i], "adopted nonce kept");
+            } else {
+                assertTrue(at != p.at[i], "ignored entry replaced");
+                assertEq(nonce, p.nonces[i] + 2, "shifted by the two unrelated txs");
+            }
+        }
+        assertEq(vm.parseJsonString(json, ".deploymentStatus"), "pending");
+        assertEq(vm.parseJsonString(json, ".stage"), "complete");
     }
 
     /// @dev Measured gas of a fresh run stays under the script's CUTOVER_GAS_BUDGET (25,000,000).
