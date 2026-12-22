@@ -44,17 +44,23 @@ interface IDonorSLFork {
 
 /**
  * @title StepLockMainnetConfigTest  (phStaging2:142) - no RPC needed
- * @notice The pinned addresses equal the book; the step-lock keys are still the ZERO placeholders 141 added (this
- *         story never edits the book by hand); WBTC is in the OWNER-invariant watch list.
+ * @notice The pinned addresses equal the book; the step-lock keys are the contracts the completed 142 broadcast
+ *         recorded (story 158); WBTC is in the OWNER-invariant watch list.
  */
 contract StepLockMainnetConfigTest is Test {
-    function test_bookMatchesPinned_placeholdersZero_wbtcWatched() public {
+    function test_bookMatchesPinned_keysAreTheBroadcastOnes_wbtcWatched() public {
         StepLockConstants c = new StepLockConstants();
         c.checkBook();
         string[4] memory keys =
             ["NudgeStreamerV2", "NudgeDiscountLockableBatchMinter", "StepLockGate", "UsdcToWbtcAccumulator"];
+        string memory progress = vm.readFile("server/deployments/progress.step-lock.1.json");
+        assertEq(vm.parseJsonString(progress, ".deploymentStatus"), "completed", "142 broadcast confirmed");
         for (uint256 i = 0; i < 4; i++) {
-            assertEq(c.bookKey(keys[i]), address(0), "step-lock book key is still the zero placeholder");
+            string memory entry = string.concat(".contracts.", keys[i]);
+            assertTrue(vm.parseJsonBool(progress, string.concat(entry, ".deployed")), "deployed");
+            address recorded = vm.parseJsonAddress(progress, string.concat(entry, ".address"));
+            assertTrue(recorded != address(0), "progress records the deployed contract");
+            assertEq(c.bookKey(keys[i]), recorded, string.concat("book == the broadcast one: ", keys[i]));
         }
         address[] memory w = c.watched();
         assertEq(w[w.length - 1], 0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599, "WBTC appended to the watched set");

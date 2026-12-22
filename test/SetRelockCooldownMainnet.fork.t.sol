@@ -165,11 +165,23 @@ contract SetRelockCooldownMainnetForkTest is Test {
         _cleanup();
     }
 
-    /// @dev The live book's StepLockGate is the zero placeholder until the human broadcasts and patches the cutover.
-    function test_fork_setter_refusesZeroBookEntry() public {
+    /// @dev The production resolver reads the real book's StepLockGate, which was deployed after FORK_BLOCK, so at
+    ///      this block it has no code and the script refuses before any transaction.
+    function test_fork_setter_productionResolver_refusesWithoutCode() public {
         if (!_fork()) return;
         SetRelockCooldownHarness s = new SetRelockCooldownHarness(true);
         s.setUseRealBook(true);
+        s.setHours(2);
+        vm.expectRevert(bytes("preflight: StepLockGate has no code"));
+        s.run();
+    }
+
+    /// @dev The production resolver on a book whose StepLockGate is a zero placeholder (injected: the real key is
+    ///      filled since the step-lock broadcast).
+    function test_fork_setter_productionResolver_refusesZeroPlaceholder() public {
+        if (!_fork()) return;
+        SetRelockCooldownHarness s = new SetRelockCooldownHarness(true);
+        s.setZeroBook(true);
         s.setHours(2);
         vm.expectRevert(
             bytes(

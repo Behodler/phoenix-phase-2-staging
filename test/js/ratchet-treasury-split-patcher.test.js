@@ -100,10 +100,23 @@ function value(book, key) {
     return fs.readFileSync(book, 'utf8').match(keyRe(key))[2];
 }
 
-test('the real book carries the RatchetTreasurySplit key as a zero placeholder and keeps UniboostRatchetV2', () => {
+/** Every splitter a real 157 broadcast created (a later adopting run has no CREATE, so all recorded runs are read). */
+function broadcastSplitters() {
+    const dir = path.join(ROOT, 'broadcast', 'SwapRatchetV2TreasurySplitMainnet.s.sol', '1');
+    if (!fs.existsSync(dir)) return [];
+    return fs
+        .readdirSync(dir)
+        .filter((f) => /^run-.*\.json$/.test(f))
+        .flatMap((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).transactions)
+        .filter((t) => t.transactionType === 'CREATE' && t.contractName === KEY)
+        .map((t) => t.contractAddress.toLowerCase());
+}
+
+test('the real book carries the RatchetTreasurySplit key (zero, or the broadcast splitter) and keeps UniboostRatchetV2', () => {
     const src = fs.readFileSync(BOOK, 'utf8');
     assert.ok(dataKeys(src).includes(KEY));
-    assert.equal(src.match(keyRe(KEY))[2], ZERO);
+    const booked = src.match(keyRe(KEY))[2].toLowerCase();
+    if (booked !== ZERO) assert.ok(broadcastSplitters().includes(booked), 'a filled key is a broadcast splitter');
     assert.ok(dataKeys(src).includes('UniboostRatchetV2'));
 });
 

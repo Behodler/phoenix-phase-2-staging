@@ -16,7 +16,9 @@ const ROOT = path.join(__dirname, '..', '..');
 const CONFIRM = path.join(ROOT, 'scripts', 'confirm-btc-batch-multipool-progress.js');
 const PATCH = path.join(ROOT, 'scripts', 'patch-mainnet-addresses-btc-batch-multipool.js');
 const BOOK = path.join(ROOT, 'server', 'deployments', 'mainnet-addresses.ts');
+const PROGRESS = path.join(ROOT, 'server', 'deployments', 'progress.btc-batch-multipool.1.json');
 const { dataKeys, keyRe } = require(PATCH);
+const { dropPatcherHeader, forceBookKeys } = require('./pre-broadcast');
 
 const OWNER = '0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6';
 const OLD_MP = '0xd1E5774159381915f5579dFd68507E2614f67b51';
@@ -84,7 +86,9 @@ function runNode(script, args, extra = {}) {
 function scratchBook() {
     const dir = scratchDir();
     const book = path.join(dir, 'mainnet-addresses.ts');
-    fs.copyFileSync(BOOK, book);
+    // Every patch test starts from the pre-broadcast state (both keys as zero placeholders, no patcher header yet).
+    const src = dropPatcherHeader(fs.readFileSync(BOOK, 'utf8'), 'btc-batch-multipool cutover (story 151)');
+    fs.writeFileSync(book, forceBookKeys(src, ['MultiPoolerV2', 'WbtcBatchNFTMinter']));
     return book;
 }
 
@@ -113,9 +117,15 @@ function bookValue(book, key) {
 
 // ---------------- the real book ----------------
 
-test('real book: both keys are zero placeholders and MultiPooler is the old one (this story never fills them)', () => {
-    assert.equal(bookValue(BOOK, 'MultiPoolerV2'), ZERO);
-    assert.equal(bookValue(BOOK, 'WbtcBatchNFTMinter'), ZERO);
+test('real book: both keys are the contracts the completed 151 broadcast recorded and MultiPooler is the old one', () => {
+    const progress = JSON.parse(fs.readFileSync(PROGRESS, 'utf8'));
+    assert.equal(progress.deploymentStatus, 'completed');
+    for (const key of ['MultiPoolerV2', 'WbtcBatchNFTMinter']) {
+        const { address, deployed } = progress.contracts[key];
+        assert.equal(deployed, true, key);
+        assert.notEqual(address, ZERO, key);
+        assert.equal(bookValue(BOOK, key).toLowerCase(), address.toLowerCase(), key);
+    }
     assert.equal(bookValue(BOOK, 'MultiPooler').toLowerCase(), OLD_MP.toLowerCase());
 });
 

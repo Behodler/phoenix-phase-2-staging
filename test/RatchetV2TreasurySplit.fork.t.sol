@@ -8,10 +8,12 @@ import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasury
 import {SwapRatchetV2TreasurySplitMainnet} from "../script/SwapRatchetV2TreasurySplitMainnet.s.sol";
 import {VerifyRatchetV2TreasurySplitMainnet} from "../script/VerifyRatchetV2TreasurySplitMainnet.s.sol";
 import {ProtocolNftV2Harness} from "./ProtocolNftV2.fork.t.sol";
+import {ForkBook} from "./helpers/ForkBook.sol";
 import {MockTreasurySafe} from "../src/mocks/MockTreasurySafe.sol";
 
 /// @dev The swap with its I/O seams pinned: config, book, preview/broadcast, adoption, OWNER's ETH read from the fork,
 ///      and the protocol-nft-v2 cutover preview run through story 156's own harness (scratch progress, no file I/O).
+///      Story 158: the default book is the real one with 156's and 157's keys forced back to zero.
 contract RatchetSplitSwapHarness is SwapRatchetV2TreasurySplitMainnet {
     address internal cfgTreasury;
     uint256 internal cfgSplit = 100;
@@ -53,7 +55,7 @@ contract RatchetSplitSwapHarness is SwapRatchetV2TreasurySplitMainnet {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeProtocolNftV2(super._book());
     }
 
     function _previewModeFromEnv() internal view override returns (bool) {
@@ -108,7 +110,7 @@ contract VerifyRatchetSplitHarness is VerifyRatchetV2TreasurySplitMainnet {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeProtocolNftV2(super._book());
     }
 }
 
@@ -148,7 +150,6 @@ contract RatchetV2TreasurySplitForkTest is Test {
     address constant GATE = 0x469D20a316bE3Ff01EE01b590211392B07fd98fB;
     address constant LOCKABLE = 0x67Ea62610B035EdfA767a7d55a99432A48D6E50f;
     address constant STREAMER = 0xF54fD70F4767d675FB7dBb932132465db23213bc;
-    string constant ZERO = "0x0000000000000000000000000000000000000000";
     string constant MISSING_PROGRESS = "server/deployments/progress.ratchet-treasury-split.forktest-absent.json";
 
     ProtocolNftV2Harness cutover;
@@ -170,23 +171,15 @@ contract RatchetV2TreasurySplitForkTest is Test {
 
     // ------------------------------------------------------------------ helpers
 
-    function _fill(string memory book, string memory key, address a) internal pure returns (string memory) {
-        return vm.replace(
-            book,
-            string.concat("\n  ", key, ": \"", ZERO, "\""),
-            string.concat("\n  ", key, ": \"", vm.toString(a), "\"")
-        );
-    }
-
     /// @dev The book after story 156's patcher ran (and, optionally, after this story's patcher).
     function _bookAfterCutover(address splitter) internal view returns (string memory book) {
-        book = vm.readFile("server/deployments/mainnet-addresses.ts");
-        book = _fill(book, "UniboostEYEV2", cutover.v2At(0));
-        book = _fill(book, "UniboostSCXV2", cutover.v2At(1));
-        book = _fill(book, "UniboostFLXV2", cutover.v2At(2));
-        book = _fill(book, "UniboostRatchetV2", address(cutover.ratchetV2()));
-        book = _fill(book, "RatchetV2BatchNFTMinter", address(cutover.ratchetV2BatchMinter()));
-        if (splitter != address(0)) book = _fill(book, "RatchetTreasurySplit", splitter);
+        book = ForkBook.beforeProtocolNftV2(ForkBook.real());
+        book = ForkBook.force(book, "UniboostEYEV2", cutover.v2At(0));
+        book = ForkBook.force(book, "UniboostSCXV2", cutover.v2At(1));
+        book = ForkBook.force(book, "UniboostFLXV2", cutover.v2At(2));
+        book = ForkBook.force(book, "UniboostRatchetV2", address(cutover.ratchetV2()));
+        book = ForkBook.force(book, "RatchetV2BatchNFTMinter", address(cutover.ratchetV2BatchMinter()));
+        if (splitter != address(0)) book = ForkBook.force(book, "RatchetTreasurySplit", splitter);
     }
 
     /// @dev Case (a): the protocol-nft-v2 cutover is live and patched before the swap runs.
