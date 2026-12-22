@@ -12,6 +12,7 @@ import {BurnRecorder} from "@yield-claim-nft/BurnRecorder.sol";
 import {BatchNFTMinter} from "nft-staking/BatchNFTMinter.sol";
 import {MintPageView} from "../src/views/MintPageView.sol";
 import {IPageView} from "../src/views/IPageView.sol";
+import {BroadcastResumeGuard} from "./helpers/BroadcastResumeGuard.sol";
 
 /// @dev The NFTMinterV2 surface this cutover reads and writes.
 interface IPNV2NFTMinter {
@@ -587,13 +588,17 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`).
  *
  *  IDEMPOTENT / RESUMABLE. Every step is skipped when already done on-chain. Recorded CREATEs are adopted from the
- *  progress file; a book entry with no progress record is refused (double deployment); a recorded CREATE with no
- *  code is refused (pending or lost: see `_requireRecordedLanded`).
+ *  progress file; a book entry with no progress record is refused (double deployment). A broadcast refuses to start
+ *  while OWNER has any transaction in flight (`_requireNothingInFlight`). With nothing in flight, a recorded CREATE
+ *  with no code never landed: it is ignored and redeployed, and the next progress write replaces its entry
+ *  (`_recordedLanded` lists the cases still refused). So re-running the same key finishes a partial broadcast from
+ *  any stopping point, and the progress file is never edited or deleted by hand (phStaging2:159).
  *
  *  PROGRESS: `server/deployments/progress.protocol-nft-v2.1.json`, written ONLY under PROTOCOL_NFT_V2_BROADCAST=true
- *  (the :broadcast key), in forge's LOCAL pass: each CREATE's address + nonce (`pending`), the start prices used, and
- *  the steps emitted. scripts/confirm-protocol-nft-v2-progress.js flips it to `completed` from receipts + live code;
- *  scripts/patch-mainnet-addresses-protocol-nft-v2.js then fills the five zero placeholders.
+ *  (the :broadcast key), in forge's LOCAL pass, before anything is signed: each PLANNED CREATE's address + nonce
+ *  (`pending`), the start prices used, and the planned steps. `configSteps` and `stage` describe that plan; neither is
+ *  proof that a transaction was sent or landed. scripts/confirm-protocol-nft-v2-progress.js flips it to `completed`
+ *  from receipts + live code; scripts/patch-mainnet-addresses-protocol-nft-v2.js then fills the five zero placeholders.
  *
  * Preview:   npm run protocol-nft-v2:preview     (PREVIEW_MODE=true: OWNER prank on a fork, nothing signed)
  * Broadcast: npm run protocol-nft-v2:broadcast   (THE HUMAN ONLY, Ledger m/44'/60'/46'/0/0; never run by a story)
@@ -624,6 +629,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     string[] internal stepsSent;
     string[] internal priorSteps;
     mapping(bytes32 => uint256) internal createNonceOf;
+    bool internal nothingInFlight;
 
     struct OwnerSnapshot {
         uint256 eth;
@@ -654,6 +660,8 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
 
         _requireConfig();
         _requireBookMatchesConstants();
+        // Every broadcast, not only a resume with a codeless entry: a pending CALL must stop a re-run too.
+        if (!isPreview) _requireNothingInFlight();
         _adoptFromProgress();
         _preflight();
         _snapshotOwnerBalances();
@@ -707,8 +715,9 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         mintPageView = MintPageView(_adopt(KEY_MINT_PAGE_VIEW, false));
     }
 
-    /// @dev A recorded CREATE must have landed before it is adopted; a book entry with no progress record is refused.
-    function _adopt(string memory key, bool booked_) internal view returns (address recorded) {
+    /// @dev A recorded CREATE is adopted when it has code, and ignored (address 0, so its step redeploys it) when it never
+    ///      landed. A book entry with no progress record is refused.
+    function _adopt(string memory key, bool booked_) internal returns (address recorded) {
         recorded = _progressAddr(key);
         address booked = booked_ ? _bookAddress(_book(), key) : address(0);
         if (recorded != address(0)) {
@@ -716,7 +725,12 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
                 booked == address(0) || booked == recorded,
                 string.concat("address book ", key, " != progress file ", key)
             );
-            _requireRecordedLanded(key, recorded);
+            if (!_recordedLanded(key, recorded, booked != address(0))) {
+                console.log(
+                    string.concat("IGNORED|", key, " (recorded but never landed, will be redeployed)"), recorded
+                );
+                return address(0);
+            }
             console.log(string.concat("ADOPTED|", key), recorded);
         } else {
             require(
@@ -728,37 +742,70 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         }
     }
 
-    /// @notice A recorded contract with no code is a CREATE still pending or one that never landed; OWNER's confirmed
-    ///         nonce tells them apart. Redeploying while it may be in the mempool would make two.
-    function _requireRecordedLanded(string memory key, address recorded) internal view {
-        if (recorded.code.length > 0) return;
-        string memory path = string.concat(".contracts.", key, ".createNonce");
-        string memory json = _progressJson();
-        require(
-            vm.keyExistsJson(json, path),
-            string.concat("Progress names a ", key, " with NO CODE and no createNonce: check OWNER's nonce by hand")
+    /// @notice Whether a recorded CREATE is on-chain. The progress file lists PLANNED CREATEs, so one with no code was
+    ///         never sent, or its nonce was consumed without creating it, provided OWNER has nothing in flight. Refused
+    ///         even then: an entry that was live before (in the book, or confirmed), and one this script did not write
+    ///         (no create nonce, or an address that nonce does not give).
+    function _recordedLanded(string memory key, address recorded, bool booked) internal returns (bool) {
+        if (recorded.code.length > 0) return true;
+        _requireNothingInFlight();
+
+        string memory path = string.concat(".contracts.", key);
+        string memory noncePath = string.concat(path, ".createNonce");
+        bool hasNonce = vm.keyExistsJson(_progressJson(), noncePath);
+        BroadcastResumeGuard.Codeless c = BroadcastResumeGuard.codeless(
+            booked,
+            _progressBool(string.concat(path, ".deployed")),
+            hasNonce,
+            recorded,
+            hasNonce ? vm.computeCreateAddress(OWNER, _progressUint(noncePath)) : address(0)
         );
-        uint256 nonce = vm.parseJsonUint(json, path);
-        if (vm.getNonce(OWNER) <= nonce) {
-            revert(
-                string.concat(
-                    "Progress names a ",
-                    key,
-                    " with NO CODE, but OWNER has not consumed its create nonce ",
-                    vm.toString(nonce),
-                    ": the deploy may be PENDING. Wait, or replace that nonce. Do NOT delete the progress file."
-                )
-            );
+        if (c == BroadcastResumeGuard.Codeless.NeverLanded) return false;
+
+        string memory why;
+        if (c == BroadcastResumeGuard.Codeless.Booked) {
+            why =
+                "the address book already holds it, so it was live. Refusing a double deployment: retry, or use another RPC.";
+        } else if (c == BroadcastResumeGuard.Codeless.Confirmed) {
+            why =
+            "the confirmer saw it live (deployed = true). Refusing a double deployment: retry, or use another RPC.";
+        } else if (c == BroadcastResumeGuard.Codeless.NoCreateNonce) {
+            why = "it has no createNonce, which this script always writes. Restore the file as the script wrote it.";
+        } else {
+            why = "its address is not the one OWNER's createNonce gives. Restore the file as the script wrote it.";
         }
-        revert(
+        revert(string.concat("Progress names a ", key, " with NO CODE, but ", why, " Do NOT delete the progress file."));
+    }
+
+    /// @notice Refuse unless OWNER's pending nonce equals the FORK's nonce (not an RPC "latest" count: see
+    ///         BroadcastResumeGuard). A broadcast checks on every run; a preview only when a recorded entry has no code.
+    function _requireNothingInFlight() internal {
+        if (nothingInFlight) return;
+        uint256 confirmed = vm.getNonce(OWNER);
+        uint256 pending = _ownerPendingNonce();
+        console.log("NONCE_GUARD|OWNER confirmed / pending nonce:", confirmed, pending);
+        BroadcastResumeGuard.Nonces n = BroadcastResumeGuard.nonces(pending, confirmed);
+        require(
+            n != BroadcastResumeGuard.Nonces.InFlight,
             string.concat(
-                "Progress names a ",
-                key,
-                " with NO CODE although OWNER consumed its create nonce ",
-                vm.toString(nonce),
-                ": the deploy never landed. Remove that entry from progress.protocol-nft-v2.1.json and re-preview."
+                "OWNER has a transaction in flight at nonce ",
+                vm.toString(confirmed),
+                " (pending nonce ",
+                vm.toString(pending),
+                "). Wait for it to be mined, or replace it, then re-run. Do NOT delete the progress file."
             )
         );
+        require(
+            n != BroadcastResumeGuard.Nonces.RpcLagging,
+            string.concat(
+                "The RPC is lagging: it reports OWNER's pending nonce as ",
+                vm.toString(pending),
+                ", below the confirmed nonce ",
+                vm.toString(confirmed),
+                ". Retry, or use another RPC. Do NOT delete the progress file."
+            )
+        );
+        nothingInFlight = true;
     }
 
     /// @dev The dispatcher this cutover registers (or registered) at `index` (8..11), or 0 if not adopted.
@@ -1247,6 +1294,13 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         return uint256(bytes32(raw)) >> (8 * (32 - raw.length));
     }
 
+    /// @dev OWNER's next nonce counting the mempool, read from the live RPC. `virtual` so a pinned fork can replace it.
+    function _ownerPendingNonce() internal virtual returns (uint256) {
+        return BroadcastResumeGuard.quantity(
+            vm.rpc("eth_getTransactionCount", string.concat('["', vm.toString(OWNER), '","pending"]'))
+        );
+    }
+
     function _requiredOwnerEth(uint256 price) internal pure returns (uint256) {
         return (CUTOVER_GAS_BUDGET * price * 12) / 10;
     }
@@ -1323,8 +1377,10 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         if (addr != address(0)) c = vm.serializeString("pnv2.contracts", key, _contractEntry(key, addr, name));
     }
 
-    /// @notice Rewrite the progress file. Status `pending` when this run deployed anything (the confirmer must see
-    ///         it), otherwise the status already on file. Written only under PROTOCOL_NFT_V2_BROADCAST=true.
+    /// @notice Rewrite the progress file with the contracts this run uses, so an ignored entry is replaced by its
+    ///         redeployed CREATE. Runs in forge's local pass: `configSteps` and `stage` are the PLAN, not proof that
+    ///         anything landed. Status `pending` when this run deployed anything (the confirmer must see it),
+    ///         otherwise the status already on file. Written only under PROTOCOL_NFT_V2_BROADCAST=true.
     function _writeProgress() internal {
         if (!_progressWriteEnabledFromEnv()) {
             console.log("PROTOCOL_NFT_V2_BROADCAST unset: dry run, progress file NOT written.");

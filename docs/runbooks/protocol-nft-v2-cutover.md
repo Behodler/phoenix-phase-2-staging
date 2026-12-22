@@ -94,7 +94,9 @@ The key chains:
 
 1. `scripts/backup-mainnet-addresses.js` (a timestamped copy of the book);
 2. the forge broadcast (`PROTOCOL_NFT_V2_BROADCAST=true`). It writes `server/deployments/progress.protocol-nft-v2.1.json`
-   in forge's local pass: each CREATE's address and nonce (`pending`), the start prices used, and the steps sent;
+   in forge's local pass, before anything is signed: each **planned** CREATE's address and nonce (`pending`), the start
+   prices used, and the **planned** steps. `configSteps` and `stage` are that plan, not proof that a transaction was sent
+   or landed. The script refuses to start while OWNER has any transaction in flight;
 3. `confirm-protocol-nft-v2-progress.js`: every CREATE in `run-latest.json` must be a recorded contract with a success
    receipt (the four `Uniboost` CREATEs are matched by address), every CALL must succeed, and every recorded address
    must have live code. Then `completed`;
@@ -105,16 +107,56 @@ The key chains:
    Eye/Scx/Flx batch-minter keys must keep their values. The key set is re-checked against `ContractAddresses`. The new
    MintPageView has no book key: ViewRouter resolves it;
 5. `npm run protocol-nft-v2:verify`;
-6. **always** `scripts/ledger-record.js DeployMainnetProtocolNftV2.s.sol 1`, with
+6. `scripts/ledger-record.js DeployMainnetProtocolNftV2.s.sol 1`, even when step 3, 4 or 5 fails, but **not when forge
+   itself exits non-zero**: it is chained after forge with `&&`, so a partial broadcast skips it (record it by hand, see
+   Resume). It runs with
    `LEDGER_NOTE='protocol-nft-v2 cutover: deploy V2 Uniboosts + Ratchet V2, register idx 8-11, accept on StepLockGate, repoint batch minters, MintPageView, disable V1 1/2/3, no token flow, gas only'`
    (override with `LEDGER_NOTE=...`).
 
-**Resume.** If the broadcast stops partway, run the same key again. Recorded CREATEs are adopted from the progress file,
-and completed steps are skipped (each is checked on-chain, including which of 8..11 are registered). If a recorded
-CREATE has no code, the script refuses. While OWNER's nonce has not passed it, the deploy may be pending, so wait. Once
-the nonce has passed, the deploy never landed: remove that entry and re-preview. Never delete the progress file to
-"start again". A book or progress entry is the double-deploy guard, and an index in 8..11 registered to an unrecorded
-dispatcher is refused.
+## Resume after a partial broadcast
+
+If the broadcast stops partway (a rejected signature, a dropped RPC, a closed terminal), do this in order.
+
+**1. Record the transactions that did land, BEFORE resuming.** The ledger recorder did not run, and it reads only
+`broadcast/DeployMainnetProtocolNftV2.s.sol/1/run-latest.json`, which the resume overwrites. `RPC_MAINNET` must be set.
+
+- If `run-latest.json` already holds the receipts (its `receipts` array lists the mined transactions), this also fills in
+  the function and contract names:
+
+  ```bash
+  LEDGER_NOTE="protocol-nft-v2 cutover, partial run" node scripts/ledger-record.js DeployMainnetProtocolNftV2.s.sol 1
+  ```
+
+- Otherwise pass the mined hashes, taken from the `transactions[].hash` fields of the same file:
+
+  ```bash
+  npm run ledger:record -- --tx <hash> --tx <hash> --note "protocol-nft-v2 cutover, partial run"
+  ```
+
+  List only mined transactions: if one hash has no receipt, nothing from that call is recorded.
+
+The recorder exits 0 even when it fails, so read its output: it must print `ledger: N new row(s)`, not
+`FAILED TO RECORD`. Rows are de-duplicated by transaction hash, so repeating it is safe.
+
+**2. Run the same key again** (`protocol-nft-v2:preview` first, if you like). Nothing needs editing. Each step is checked
+on-chain and skipped when done. A recorded CREATE that has code is adopted (`ADOPTED|`). One with no code was planned but
+never landed, so it is ignored (`IGNORED|`) and redeployed, and the progress file is rewritten with its new address and
+nonce.
+
+**3. If it refuses**, the message says which case it is:
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `OWNER has a transaction in flight at nonce N` | OWNER's pending nonce is above the fork's confirmed nonce: a transaction is in the mempool, or was mined seconds ago | Wait for nonce N to be mined, or replace it from the Ledger, then re-run |
+| `The RPC is lagging` | The RPC's pending nonce is below the confirmed one | Retry, or use another RPC |
+| `NO CODE, but the address book already holds it` or `NO CODE, but the confirmer saw it live` | The contract was live before, so the RPC is probably stale or wrong | Retry, or use another RPC. If it persists, stop and investigate |
+| `NO CODE, but it has no createNonce` or `NO CODE, but its address is not the one OWNER's createNonce gives` | The script did not write that entry: the progress file was changed | Restore the file as the script wrote it |
+
+A broadcast checks the nonce on every run, first run included. A preview checks it only when a recorded CREATE has no
+code.
+
+**Never delete the progress file** to "start again", and never edit it by hand. A book or progress entry is the
+double-deploy guard, and an index in 8..11 registered to an unrecorded dispatcher is refused.
 
 ## Verify
 
