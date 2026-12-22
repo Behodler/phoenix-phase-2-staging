@@ -20,6 +20,7 @@ const CONFIRM = path.join(ROOT, 'scripts', 'confirm-nudge-discount-progress.js')
 const QUOTE = path.join(ROOT, 'scripts', 'quote-nudge-discount-buy-and-burn.js');
 const BOOK = path.join(ROOT, 'server', 'deployments', 'mainnet-addresses.ts');
 const REGISTRY = path.join(ROOT, 'script', 'helpers', 'PauserV2Registry.sol');
+const { dropPatcherHeader, forceBookKeys, truncateRegistryList } = require('./pre-broadcast');
 
 const NEW = '0x1111111111111111111111111111111111111119';
 const OLD = '0x068395556b8c43eDf257DC54D109EA5910aE15c7';
@@ -31,7 +32,30 @@ function scratch() {
         fs.copyFileSync(src, dst);
         return dst;
     };
-    return { dir, copy };
+    const write = (name, src) => {
+        const dst = path.join(dir, name);
+        fs.writeFileSync(dst, src);
+        return dst;
+    };
+    // The book and the registry as they were before the story-119 broadcast: the key a zero placeholder under its
+    // two-line story-118 comment, no patcher header; the registry with the 129 and 131 entries only.
+    const preBook = () => {
+        const src = dropPatcherHeader(fs.readFileSync(BOOK, 'utf8'), 'nudge-discount minter cutover (story 119)');
+        const pre = src.replace(
+            /\n {2}\/\/ Story 118\/119: [^\n]*(?:\n {2}\/\/[^\n]*)*(?=\n {2}NudgeDiscountBatchMinter:)/,
+            '\n  // Story 118: BatchNFTMinterNudgeDiscount (nft-staking:033-035), the new index-4 nudge sink. Zero' +
+                '\n  // placeholder until the phStaging2:119 cutover broadcast fills it via its patcher.'
+        );
+        assert.notEqual(pre, src, 'the story-119 comment was found');
+        return write(path.basename(BOOK), forceBookKeys(pre, ['NudgeDiscountBatchMinter']));
+    };
+    const preRegistry = () => {
+        let src = fs.readFileSync(REGISTRY, 'utf8');
+        src = truncateRegistryList(src, 'postMigrationAdditions', 2);
+        src = truncateRegistryList(src, 'postMigrationRemovals', 1);
+        return write(path.basename(REGISTRY), truncateRegistryList(src, 'postMigrationReadditions', 0));
+    };
+    return { dir, copy, preBook, preRegistry };
 }
 
 function node(script, args, env = {}) {
@@ -59,8 +83,8 @@ function fnBody(src, name) {
 
 test('patcher: fills the zero placeholder, keeps BatchNFTMinter, appends registry entries, re-run is a no-op', () => {
     const s = scratch();
-    const book = s.copy(BOOK);
-    const registry = s.copy(REGISTRY);
+    const book = s.preBook();
+    const registry = s.preRegistry();
     const bookBefore = fs.readFileSync(book, 'utf8');
     const regBefore = fs.readFileSync(registry, 'utf8');
     assert.match(bookBefore, /\n {2}NudgeDiscountBatchMinter: "0x0{40}"/, 'fixture precondition: zero placeholder');
@@ -94,11 +118,12 @@ test('patcher: fills the zero placeholder, keeps BatchNFTMinter, appends registr
 
 test('patcher: refuses a non-zero existing value (COLLIDE) and writes nothing', () => {
     const s = scratch();
-    const book = s.copy(BOOK);
-    const registry = s.copy(REGISTRY);
+    const book = s.preBook();
+    const registry = s.preRegistry();
     const other = fs
         .readFileSync(book, 'utf8')
         .replace(/(\n {2}NudgeDiscountBatchMinter: )"0x0{40}"/, '$1"0x3333333333333333333333333333333333333333"');
+    assert.match(other, /NudgeDiscountBatchMinter: "0x3{40}"/, 'fixture precondition: a different non-zero value');
     fs.writeFileSync(book, other);
     const regBefore = fs.readFileSync(registry, 'utf8');
     const r = patch(s, { book, registry });
@@ -110,29 +135,30 @@ test('patcher: refuses a non-zero existing value (COLLIDE) and writes nothing', 
 
 test('patcher: refuses deploymentStatus != completed', () => {
     const s = scratch();
-    const book = s.copy(BOOK);
-    const registry = s.copy(REGISTRY);
+    const book = s.preBook();
+    const registry = s.preRegistry();
+    const bookBefore = fs.readFileSync(book, 'utf8');
     const r = patch(s, { progress: 'progress-pending.json', book, registry });
     assert.equal(r.status, 2);
     assert.match(r.stderr, /expected "completed"/);
-    assert.equal(fs.readFileSync(book, 'utf8'), fs.readFileSync(BOOK, 'utf8'));
+    assert.equal(fs.readFileSync(book, 'utf8'), bookBefore);
 });
 
 test('patcher: refuses receipts that disagree with progress, and a failed CREATE', () => {
     let s = scratch();
-    let r = patch(s, { runLatest: 'run-latest-other.json', book: s.copy(BOOK), registry: s.copy(REGISTRY) });
+    let r = patch(s, { runLatest: 'run-latest-other.json', book: s.preBook(), registry: s.preRegistry() });
     assert.equal(r.status, 4);
     assert.match(r.stderr, /!= run-latest CREATE/);
     s = scratch();
-    r = patch(s, { runLatest: 'run-latest-failed.json', book: s.copy(BOOK), registry: s.copy(REGISTRY) });
+    r = patch(s, { runLatest: 'run-latest-failed.json', book: s.preBook(), registry: s.preRegistry() });
     assert.equal(r.status, 2);
     assert.match(r.stderr, /not success/);
 });
 
 test('patcher: a resume-only run-latest (no CREATE) patches from the completed progress', () => {
     const s = scratch();
-    const book = s.copy(BOOK);
-    const r = patch(s, { runLatest: 'run-latest-resume.json', book, registry: s.copy(REGISTRY) });
+    const book = s.preBook();
+    const r = patch(s, { runLatest: 'run-latest-resume.json', book, registry: s.preRegistry() });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /resume-only run/);
 });

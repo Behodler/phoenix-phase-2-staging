@@ -15,6 +15,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const QUOTE = path.join(ROOT, 'scripts', 'quote-wbtc-accumulator-buy.js');
 const BOOK = path.join(ROOT, 'server', 'deployments', 'mainnet-addresses.ts');
 const { minOutFor, QUOTER_V2 } = require(QUOTE);
+const { ZERO } = require('./pre-broadcast');
 
 const ACC = '0x1111111111111111111111111111111111111143';
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
@@ -33,13 +34,13 @@ function node(args, env = {}) {
     return spawnSync('node', [QUOTE, ...args], { encoding: 'utf8', env: bareEnv(env) });
 }
 
-/** A scratch copy of the real book with the accumulator placeholder filled (a rehearsal book). */
+/** A scratch copy of the real book with the accumulator key set to `addr` (a rehearsal book). */
 function rehearsalBook(addr = ACC) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'story143-book-'));
     const book = path.join(dir, 'mainnet-addresses.ts');
     const src = fs.readFileSync(BOOK, 'utf8');
     const out = src.replace(/(\n {2}UsdcToWbtcAccumulator: )"0x[0-9a-fA-F]{40}"/, `$1"${addr}"`);
-    assert.notEqual(out, src, 'rehearsal book: placeholder replaced');
+    assert.notEqual(out, src, 'rehearsal book: accumulator key replaced');
     fs.writeFileSync(book, out);
     return book;
 }
@@ -124,8 +125,8 @@ test('quote: default tolerance is 50 bps', () => {
 
 // ------------------------------------------------------------------ book
 
-test('quote: refuses the zero book entry (today\'s book) before touching the RPC', () => {
-    const r = node(['all', '50'], { RPC_MAINNET: 'http://must-not-be-used.invalid' });
+test('quote: refuses a zero book entry before touching the RPC', () => {
+    const r = node(['all', '50', '--address-book', rehearsalBook(ZERO)], { RPC_MAINNET: 'http://must-not-be-used.invalid' });
     assert.notEqual(r.status, 0);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /UsdcToWbtcAccumulator in mainnet-addresses\.ts is the zero placeholder/);

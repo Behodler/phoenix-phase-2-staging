@@ -75,13 +75,18 @@ interface IOldMinterFork {
 /**
  * @title NudgeDiscountMainnetConfigTest  (story 119) - no RPC needed
  * @notice The script's pinned addresses equal the book, the gate constants pass their own refusal rules, and the
- *         book still carries the NudgeDiscountBatchMinter ZERO placeholder (this story never edits the book).
+ *         book's NudgeDiscountBatchMinter is the one the completed 119 broadcast recorded (story 158).
  */
 contract NudgeDiscountMainnetConfigTest is Test {
-    function test_bookMatchesPinnedConstants_andPlaceholderIsZero() public {
+    function test_bookMatchesPinnedConstants_andNewMinterIsTheBroadcastOne() public {
         NudgeDiscountConstants c = new NudgeDiscountConstants();
         c.checkBook();
-        assertEq(c.bookNewMinter(), address(0), "NudgeDiscountBatchMinter is still the zero placeholder");
+        string memory progress = vm.readFile("server/deployments/progress.nudge-discount.1.json");
+        assertEq(vm.parseJsonString(progress, ".deploymentStatus"), "completed", "119 broadcast confirmed");
+        assertTrue(vm.parseJsonBool(progress, ".contracts.NudgeDiscountBatchMinter.deployed"), "minter deployed");
+        address recorded = vm.parseJsonAddress(progress, ".contracts.NudgeDiscountBatchMinter.address");
+        assertTrue(recorded != address(0), "progress records the deployed minter");
+        assertEq(c.bookNewMinter(), recorded, "book NudgeDiscountBatchMinter == the broadcast one");
         assertEq(c.bookKey("USDC"), 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48, "whole-key USDC (not AutoUSDC)");
         assertEq(c.bookKey("Pauser"), 0x669Ebfa5309db66683c199Cfe22516DECBe1a154, "Pauser is PauserV2");
     }

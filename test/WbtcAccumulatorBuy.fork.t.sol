@@ -15,6 +15,7 @@ contract WbtcAccumulatorBuyHarness is WbtcAccumulatorBuy {
     uint256 internal minOut;
     address internal sender;
     bool internal immutable preview;
+    bool internal zeroBook;
 
     constructor(address target_, bool preview_) {
         target = target_;
@@ -29,6 +30,16 @@ contract WbtcAccumulatorBuyHarness is WbtcAccumulatorBuy {
 
     function setSender(address s) external {
         sender = s;
+    }
+
+    /// @dev Story 158: the production resolver on a book whose step-lock keys are still zero placeholders.
+    function setZeroBook(bool v) external {
+        zeroBook = v;
+    }
+
+    function _bookStepLock(string memory key) internal view override returns (address) {
+        if (zeroBook) return address(0);
+        return super._bookStepLock(key);
     }
 
     /// @notice The script's own live quote (QuoterV2 is non-view, hence not `view`).
@@ -234,9 +245,22 @@ contract WbtcAccumulatorBuyForkTest is Test {
         h.run();
     }
 
-    function test_fork_refuses_zeroBookPlaceholder() public {
+    /// @dev The production resolver reads the real book's UsdcToWbtcAccumulator, which was deployed after FORK_BLOCK,
+    ///      so at this block it has no code and the script refuses before any transaction.
+    function test_fork_productionResolver_refusesWithoutCode() public {
         if (!forked) vm.skip(true);
         WbtcAccumulatorBuyHarness h = new WbtcAccumulatorBuyHarness(address(0), true); // the real book
+        h.setInputs(1, 1);
+        vm.expectRevert(bytes("preflight: UsdcToWbtcAccumulator has no code"));
+        h.run();
+    }
+
+    /// @dev The production resolver on a book whose UsdcToWbtcAccumulator is a zero placeholder (injected: the real
+    ///      key is filled since the step-lock broadcast).
+    function test_fork_productionResolver_refusesZeroPlaceholder() public {
+        if (!forked) vm.skip(true);
+        WbtcAccumulatorBuyHarness h = new WbtcAccumulatorBuyHarness(address(0), true);
+        h.setZeroBook(true);
         h.setInputs(1, 1);
         vm.expectRevert(
             bytes(

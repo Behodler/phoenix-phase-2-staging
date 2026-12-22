@@ -8,9 +8,12 @@ import {BatchNFTMinter} from "nft-staking/BatchNFTMinter.sol";
 import {Uniboost} from "@yield-claim-nft/dispatchers/Uniboost.sol";
 import {DeployMainnetProtocolNftV2} from "../script/DeployMainnetProtocolNftV2.s.sol";
 import {VerifyProtocolNftV2Mainnet} from "../script/VerifyProtocolNftV2Mainnet.s.sol";
+import {ForkBook} from "./helpers/ForkBook.sol";
 
 /// @dev The cutover with its I/O seams pinned: preview (OWNER prank), a scratch progress file, OWNER's ETH read from
-///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override.
+///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override. Story 158: the
+///      default book is the real one with 156's and 157's keys forced back to zero, so the rehearsal keeps testing the
+///      pre-broadcast path after the human broadcasts.
 contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
     string internal progressPath;
     string internal bookOverride;
@@ -41,7 +44,7 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeProtocolNftV2(super._book());
     }
 
     function _previewModeFromEnv() internal view override returns (bool) {
@@ -81,7 +84,7 @@ contract VerifyProtocolNftV2Harness is VerifyProtocolNftV2Mainnet {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeProtocolNftV2(super._book());
     }
 
     function _progressFile() internal view override returns (string memory) {
@@ -135,7 +138,6 @@ contract ProtocolNftV2ForkTest is Test {
     address constant EYE_BM = 0xbbE6c8D4b31E1507376B7c34b4a82C48158F2811;
     address constant VIEW_ROUTER = 0xC17Ce1cE5ebB43fc0cfda9Fe8BbC849c0894631a;
     address constant OLD_VIEW = 0x9b3ec09C14ec49FE2AC0981cDf43f3a2f69f8FB7;
-    string constant ZERO = "0x0000000000000000000000000000000000000000";
     string constant PROGRESS_SCRATCH = "server/deployments/progress.protocol-nft-v2.forktest.json";
     string constant PROGRESS_SCRATCH_RESUME = "server/deployments/progress.protocol-nft-v2.forktest-resume.json";
     string constant MISSING_PROGRESS = "server/deployments/progress.protocol-nft-v2.forktest-absent.json";
@@ -157,21 +159,13 @@ contract ProtocolNftV2ForkTest is Test {
 
     // ------------------------------------------------------------------ helpers
 
-    function _fill(string memory book, string memory key, address a) internal pure returns (string memory) {
-        return vm.replace(
-            book,
-            string.concat("\n  ", key, ": \"", ZERO, "\""),
-            string.concat("\n  ", key, ": \"", vm.toString(a), "\"")
-        );
-    }
-
     function _patchedBook() internal view returns (string memory book) {
-        book = vm.readFile("server/deployments/mainnet-addresses.ts");
-        book = _fill(book, "UniboostEYEV2", s.v2At(0));
-        book = _fill(book, "UniboostSCXV2", s.v2At(1));
-        book = _fill(book, "UniboostFLXV2", s.v2At(2));
-        book = _fill(book, "UniboostRatchetV2", address(s.ratchetV2()));
-        book = _fill(book, "RatchetV2BatchNFTMinter", address(s.ratchetV2BatchMinter()));
+        book = ForkBook.beforeProtocolNftV2(ForkBook.real());
+        book = ForkBook.force(book, "UniboostEYEV2", s.v2At(0));
+        book = ForkBook.force(book, "UniboostSCXV2", s.v2At(1));
+        book = ForkBook.force(book, "UniboostFLXV2", s.v2At(2));
+        book = ForkBook.force(book, "UniboostRatchetV2", address(s.ratchetV2()));
+        book = ForkBook.force(book, "RatchetV2BatchNFTMinter", address(s.ratchetV2BatchMinter()));
     }
 
     function _verifier() internal returns (VerifyProtocolNftV2Harness v) {
@@ -467,8 +461,8 @@ contract ProtocolNftV2ForkTest is Test {
     }
 
     function test_fork_bookWithoutProgress_refusesDoubleDeploy() public {
-        string memory book = vm.readFile("server/deployments/mainnet-addresses.ts");
-        s.setBook(_fill(book, "UniboostEYEV2", makeAddr("someV2")));
+        string memory book = ForkBook.beforeProtocolNftV2(ForkBook.real());
+        s.setBook(ForkBook.force(book, "UniboostEYEV2", makeAddr("someV2")));
         vm.expectRevert(
             bytes("address book names a UniboostEYEV2 but the progress file does not - refusing a double deployment")
         );

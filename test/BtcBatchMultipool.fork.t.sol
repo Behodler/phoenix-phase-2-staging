@@ -9,9 +9,12 @@ import {BatchNFTMinter} from "nft-staking/BatchNFTMinter.sol";
 import {DeployMainnetBtcBatchMultipool} from "../script/DeployMainnetBtcBatchMultipool.s.sol";
 import {VerifyBtcBatchMultipoolMainnet} from "../script/VerifyBtcBatchMultipoolMainnet.s.sol";
 import {UniboostMultiPoolHarness} from "./UniboostMultiPool.fork.t.sol";
+import {ForkBook} from "./helpers/ForkBook.sol";
 
 /// @dev The cutover with its I/O seams pinned: preview (OWNER prank), a scratch progress file, OWNER's ETH read from
-///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override.
+///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override. Story 158: the
+///      default book is the real one with 151's (and every later cutover's) keys forced back to zero, the book this
+///      pre-151 fork block goes with.
 contract BtcBatchMultipoolHarness is DeployMainnetBtcBatchMultipool {
     string internal progressPath;
     string internal bookOverride;
@@ -42,7 +45,7 @@ contract BtcBatchMultipoolHarness is DeployMainnetBtcBatchMultipool {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeBtcBatchMultipool(super._book());
     }
 
     function _previewModeFromEnv() internal view override returns (bool) {
@@ -82,7 +85,7 @@ contract VerifyBtcBatchMultipoolHarness is VerifyBtcBatchMultipoolMainnet {
 
     function _book() internal view override returns (string memory) {
         if (bytes(bookOverride).length > 0) return bookOverride;
-        return super._book();
+        return ForkBook.beforeBtcBatchMultipool(super._book());
     }
 
     function _progressFile() internal view override returns (string memory) {
@@ -133,7 +136,6 @@ contract BtcBatchMultipoolForkTest is Test {
     address constant ACC = 0xFD40Bf58C125078062d8C16dbe078cddBcDE8cf6;
     address constant OLD_MP = 0xd1E5774159381915f5579dFd68507E2614f67b51;
     address constant NFT_MINTER = 0x39Af088408e815844c567037C157B31d48d2E10F;
-    string constant ZERO = "0x0000000000000000000000000000000000000000";
     string constant PROGRESS_SCRATCH = "server/deployments/progress.btc-batch-multipool.forktest.json";
     string constant MISSING_PROGRESS = "server/deployments/progress.btc-batch-multipool.forktest-absent.json";
 
@@ -153,17 +155,9 @@ contract BtcBatchMultipoolForkTest is Test {
     }
 
     function _patchedBook(address v2, address bm) internal view returns (string memory book) {
-        book = vm.readFile("server/deployments/mainnet-addresses.ts");
-        book = vm.replace(
-            book,
-            string.concat("\n  MultiPoolerV2: \"", ZERO, "\""),
-            string.concat("\n  MultiPoolerV2: \"", vm.toString(v2), "\"")
-        );
-        book = vm.replace(
-            book,
-            string.concat("\n  WbtcBatchNFTMinter: \"", ZERO, "\""),
-            string.concat("\n  WbtcBatchNFTMinter: \"", vm.toString(bm), "\"")
-        );
+        book = ForkBook.beforeBtcBatchMultipool(ForkBook.real());
+        book = ForkBook.force(book, "MultiPoolerV2", v2);
+        book = ForkBook.force(book, "WbtcBatchNFTMinter", bm);
     }
 
     function _ownerState() internal view returns (uint256[4] memory b) {

@@ -288,11 +288,26 @@ contract BuyAndBurnTargetHarness is NudgeDiscountBuyAndBurn {
     }
 }
 
-/// @dev `pauser-v2-verify` with the registry entries the step-lock patcher will commit at broadcast time appended to
-///      the committed lists (the fork block is after every committed change, the 0x0683 re-addition included).
+/// @dev `pauser-v2-verify` with the registry entries the step-lock patcher commits at broadcast time appended to the
+///      lists as they were BEFORE the 142 cutover (the fork block is after every earlier committed change, the 0x0683
+///      re-addition included).
 contract VerifyPauserV2WithStepLock is VerifyPauserV2Migration {
     address[] internal extraAdd;
     address[] internal extraRemove;
+
+    /// @dev Story 158: the append-only registry as committed BEFORE the 142 cutover. The gate, lockable and 0xD412
+    ///      removal its patcher committed are appended by the test from its own fork deploy; the committed mainnet ones
+    ///      have no code at the pre-142 FORK_BLOCK.
+    uint256 internal constant ADDITIONS_BEFORE = 4;
+    uint256 internal constant REMOVALS_BEFORE = 2;
+
+    /// @dev First `n` entries of an append-only registry list: the list as committed before a later cutover.
+    function _prefix(address[] memory x, uint256 n) internal pure returns (address[] memory a) {
+        a = new address[](n);
+        for (uint256 i = 0; i < n; i++) {
+            a[i] = x[i];
+        }
+    }
 
     function add(address a) external {
         extraAdd.push(a);
@@ -303,11 +318,11 @@ contract VerifyPauserV2WithStepLock is VerifyPauserV2Migration {
     }
 
     function postMigrationAdditions() public view override returns (address[] memory a) {
-        a = _concat(super.postMigrationAdditions(), extraAdd);
+        a = _concat(_prefix(super.postMigrationAdditions(), ADDITIONS_BEFORE), extraAdd);
     }
 
     function postMigrationRemovals() public view override returns (address[] memory a) {
-        a = _concat(super.postMigrationRemovals(), extraRemove);
+        a = _concat(_prefix(super.postMigrationRemovals(), REMOVALS_BEFORE), extraRemove);
     }
 
     function _concat(address[] memory x, address[] memory y) internal pure returns (address[] memory z) {
@@ -346,6 +361,7 @@ contract StepLockConstants is StepLockMainnetBase {
 contract SetRelockCooldownHarness is SetRelockCooldownMainnet {
     address internal gateBooked;
     bool internal useRealBook;
+    bool internal zeroBook;
     bool internal hoursSet;
     uint256 internal hoursValue;
     bool internal immutable preview;
@@ -363,6 +379,11 @@ contract SetRelockCooldownHarness is SetRelockCooldownMainnet {
         useRealBook = v;
     }
 
+    /// @dev Story 158: the production resolver on a book whose step-lock keys are still zero placeholders.
+    function setZeroBook(bool v) external {
+        zeroBook = v;
+    }
+
     function setHours(uint256 h) external {
         hoursSet = true;
         hoursValue = h;
@@ -378,8 +399,13 @@ contract SetRelockCooldownHarness is SetRelockCooldownMainnet {
     }
 
     function _resolveGate() internal view override returns (address) {
-        if (useRealBook) return super._resolveGate();
+        if (useRealBook || zeroBook) return super._resolveGate();
         return gateBooked;
+    }
+
+    function _bookStepLock(string memory key) internal view override returns (address) {
+        if (zeroBook) return address(0);
+        return super._bookStepLock(key);
     }
 
     function _hoursFromEnv() internal view override returns (bool, uint256) {

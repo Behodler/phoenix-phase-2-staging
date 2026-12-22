@@ -7,6 +7,7 @@ import {MultiPoolerV2} from "@yield-claim-nft/MultiPoolerV2.sol";
 import {Uniboost} from "@yield-claim-nft/dispatchers/Uniboost.sol";
 import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
 import {UniboostMultiPool} from "../script/UniboostMultiPool.s.sol";
+import {ForkBook} from "./helpers/ForkBook.sol";
 
 /// @dev The script with its I/O seams pinned: tolerance, per-row amounts, the BTC row and mode are injected, never
 ///      read from the process-wide env. The address book is the real mainnet-addresses.ts (the live keys are what is
@@ -14,7 +15,8 @@ import {UniboostMultiPool} from "../script/UniboostMultiPool.s.sol";
 ///      the harness points it at a MultiPoolerV2 the test deploys and wires on the fork by OWNER prank (151's end state).
 ///      Story 155: when no MultiPoolerV2 override is set the real (patched) book key is used, and a `bookPrefix` of
 ///      `\n  <key>: "0x..."` entries can be put IN FRONT of the real book: the reader takes the first match, so the
-///      prefix overrides the V2 zero placeholders exactly as 156's patcher will fill them.
+///      prefix overrides the V2 zero placeholders exactly as 156's patcher will fill them. Story 158: the V2 and
+///      RatchetTreasurySplit keys are forced to zero under the prefix, so this stays true after 156/157 are broadcast.
 contract UniboostMultiPoolHarness is UniboostMultiPool {
     uint256 internal tol = 50;
     uint256[6] internal amounts = [
@@ -56,7 +58,7 @@ contract UniboostMultiPoolHarness is UniboostMultiPool {
     }
 
     function _addressBook() internal view override returns (string memory) {
-        return string.concat(bookPrefix, vm.readFile(ADDRESS_BOOK));
+        return string.concat(bookPrefix, ForkBook.beforeProtocolNftV2(vm.readFile(ADDRESS_BOOK)));
     }
 
     function _toleranceFromEnv() internal view override returns (uint256) {
@@ -321,7 +323,8 @@ interface INFTMinterLike {
  * @title UniboostMultiPoolV2ForkTest  (story 155, epic protocol-nft-v2)
  * @notice Mainnet fork (skipped without RPC_MAINNET) at a block AFTER phStaging2:151's broadcast: the real book's
  *         MultiPoolerV2 is live and authorised on the three V1 Uniboosts; EYE and SCX are empty, FLX holds the
- *         ~11.157 USDC that is the FINAL V1 pool; the V2 book keys are zero placeholders and NFTMinter.nextIndex() is 8.
+ *         ~11.157 USDC that is the FINAL V1 pool; NFTMinter.nextIndex() is 8 and the V2 book keys are the zero
+ *         placeholders that go with this block (forced by the harness, whatever the real book holds today).
  *         `_wireV2` builds the protocol-nft-v2 end state by OWNER prank (the minimal subset of
  *         ProtocolNftV2LocalWiring / 156's cutover: three V2 Uniboosts mirroring V1 at split 50, Ratchet V2 at split
  *         100, MultiPoolerV2 authorised on the V2 Uniboosts only, indices 8-11 registered, V1 1/2/3 disabled) and
@@ -463,7 +466,7 @@ contract UniboostMultiPoolV2ForkTest is Test {
 
     // ------------------------------------------------------------------------------------------------ tests
 
-    /// @dev Current mainnet state: V2 keys are zero placeholders -> skipped; EYE/SCX empty -> skipped; FLX V1's
+    /// @dev Pre-protocol-nft-v2 state: V2 keys are zero placeholders -> skipped; EYE/SCX empty -> skipped; FLX V1's
     ///      ~11.157 USDC is pooled (the final V1 pool) through the REAL book's MultiPoolerV2.
     function test_fork_currentMainnet_v2Skipped_flxV1FinalPool() public {
         uint256 flxBal = IERC20(USDC).balanceOf(FLX);
