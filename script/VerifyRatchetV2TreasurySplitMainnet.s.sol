@@ -20,6 +20,11 @@ import {RatchetTreasurySplitMainnetBase} from "./SwapRatchetV2TreasurySplitMainn
  *         minter, streamer NudgeStreamerV2, treasury / split as configured, treasury != OWNER, StepLockGate accepts
  *         11, MintPageView row 11 resolves the splitter's primeToken() (USDC), old Ratchet V2 holds no USDC, V1
  *         1/2/3/7 disabled.
+ *
+ *         Also runs the swap's `_requireStreamReady` (story 160): the (lockable minter, USDC) stream is registered on
+ *         NudgeStreamerV2 and USDC is whitelisted on the lockable minter. The splitter's setters do not check the
+ *         registration, and without it every mint at index 11 with a nudge share reverts. The check is shared with
+ *         the swap, so its messages start with "preflight:" here too.
  */
 contract VerifyRatchetV2TreasurySplitMainnet is RatchetTreasurySplitMainnetBase {
     address public verifiedSplitter;
@@ -52,6 +57,7 @@ contract VerifyRatchetV2TreasurySplitMainnet is RatchetTreasurySplitMainnetBase 
         Snapshot memory expected =
             Snapshot({oldRatchetV2: old, price: p, growth: RATCHET_V2_GROWTH_BPS, disabled: false});
         _requireSplitEndState(s, expected, c);
+        _requireStreamReady();
         verifiedSplitter = s;
 
         RatchetTreasurySplit r = RatchetTreasurySplit(s);
