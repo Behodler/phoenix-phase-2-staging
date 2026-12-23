@@ -62,7 +62,7 @@ order when making the calls by hand.
 **Before rotating the streamer or the recipient**, register the stream for the new pair first:
 `registerStream(<recipient>, USDC, <duration>)` on the streamer that will be used (USDC must already be whitelisted on
 that recipient). `setNudgeStreamer` and `setRecipient` do **not** check the registration (ycn26l39), and an unregistered
-stream makes mints at index 11 revert. Neither can be set back to zero. Never re-register a pair that is already live,
+stream makes mints at index 11 with a nudge share revert. Neither can be set back to zero. Never re-register a pair that is already live,
 because that resets its stream window. The verifier is pinned to the lockable minter and NudgeStreamerV2, so it fails
 after a rotation until those constants are updated.
 
