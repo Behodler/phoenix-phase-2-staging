@@ -55,6 +55,17 @@ To turn the split on after an unset-mode swap, re-run the broadcast in treasury 
 splitter and sends only `setTreasury` and `setNudgeSplit`. You can also make those two OWNER calls by hand, in that
 order. Then run the verifier with the same config.
 
+**Wire the sink before the treasury.** `setTreasury(<nonzero>)` reverts unless the splitter's streamer and recipient are
+both already set (yield-claim-nft:059, audit ycn26l36). The script always does this (step 2 before step 3). Keep the same
+order when making the calls by hand.
+
+**Before rotating the streamer or the recipient**, register the stream for the new pair first:
+`registerStream(<recipient>, USDC, <duration>)` on the streamer that will be used (USDC must already be whitelisted on
+that recipient). `setNudgeStreamer` and `setRecipient` do **not** check the registration (ycn26l39), and an unregistered
+stream makes mints at index 11 revert. Neither can be set back to zero. Never re-register a pair that is already live,
+because that resets its stream window. The verifier is pinned to the lockable minter and NudgeStreamerV2, so it fails
+after a rotation until those constants are updated.
+
 The config gate refuses a treasury that is zero (outside unset mode), the OWNER Ledger, an address with **no code** (an
 EOA or an exchange deposit address: the treasury must be the Safe), or a protocol contract this swap wires. It also
 refuses a split above 100. The splitter enforces `treasury != owner()` on chain as well.
@@ -115,7 +126,8 @@ The verifier is read-only. It checks: `configs(11)` == the splitter (the book ke
 still zero); `DefaultDispatchHook` codehash; owner OWNER; minter NFTMinterV2; recipient = lockable minter; streamer =
 NudgeStreamerV2; treasury and split as configured; treasury ≠ OWNER; the splitter holds no USDC; StepLockGate accepts 11;
 MintPageView row 11 resolves the splitter's `primeToken()` (USDC); the old Ratchet V2 holds no USDC; V1 indices 1/2/3/7
-are disabled.
+are disabled; the (lockable minter, USDC) stream is registered on NudgeStreamerV2 and USDC is whitelisted on the lockable
+minter. That last check is shared with the swap, so its failure messages start with `preflight:`.
 
 ## After the broadcast
 
@@ -132,7 +144,8 @@ are disabled.
   `test_fork_a_rollbackRestoresStockRatchet` proves this. After a rollback, set the book key `RatchetTreasurySplit` back
   to zero by hand, or the verifier will report a mismatch.
 - **Stop the treasury share without a swap**: `splitter.setNudgeSplit(100)`, or `splitter.setTreasury(0x0)`. Either one
-  sends 100% to the pot again.
+  sends 100% to the pot again. `setTreasury(0x0)` works in every state, and the sink behind it (streamer and recipient)
+  cannot be unset. The stream must still be registered, which the verifier checks.
 - **Pause minting at 11**: `NFTMinterV2.setDispatcherDisabled(11, true)`. Note that this also blocks Ratchet V2 batch mints.
 - Stray tokens on the splitter can leave only through `rescueERC20(token, amount)`, which always pays the **treasury**.
   The function has no `to` argument and reverts while the treasury is unset or is the owner.

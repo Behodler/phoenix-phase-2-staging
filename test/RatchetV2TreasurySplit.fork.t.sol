@@ -126,6 +126,13 @@ interface IRFNFTMinter {
     function replaceDispatcher(uint256 index, address newDispatcher) external;
 }
 
+interface IRFStreamer {
+    function streams(address batchMinter, address token)
+        external
+        view
+        returns (uint256 duration, uint256 buffer, uint256 rewardPerSecond, uint256 lastUpdate);
+}
+
 interface IRFGate {
     function acceptedIndex(uint256) external view returns (bool);
 }
@@ -466,6 +473,19 @@ contract RatchetV2TreasurySplitForkTest is Test {
         s.run();
         VerifyRatchetSplitHarness v = _verifier(address(s.splitter()), treasury, 30);
         vm.expectRevert(bytes("end state: splitter nudgeSplit != configured"));
+        v.run();
+    }
+
+    /// @notice Story 160: an unregistered (lockable, USDC) stream makes every mint at index 11 revert, so the verifier
+    ///         must fail on it even when the splitter itself is wired as configured.
+    function test_fork_verifier_failsOnUnregisteredStream() public {
+        _cutoverLive();
+        s.setConfig(treasury, 25);
+        s.run();
+        VerifyRatchetSplitHarness v = _verifier(address(s.splitter()), treasury, 25);
+        v.run();
+        vm.mockCall(STREAMER, abi.encodeCall(IRFStreamer.streams, (LOCKABLE, USDC)), abi.encode(uint256(0), 0, 0, 0));
+        vm.expectRevert(bytes("preflight: (lockable, USDC) stream not registered on NudgeStreamerV2"));
         v.run();
     }
 
