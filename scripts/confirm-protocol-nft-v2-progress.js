@@ -7,7 +7,7 @@
  * script cannot see itself. DeployMainnetProtocolNftV2 writes the file in forge's LOCAL pass, before anything is
  * signed. This runs after forge exits, chained in `protocol-nft-v2:broadcast`, and requires:
  *   1. every CREATE in broadcast/DeployMainnetProtocolNftV2.s.sol/1/run-latest.json is a contract the progress file
- *      records (same address AND same contractName; four CREATEs share the name `Uniboost`, so they are matched by
+ *      records (same address AND same contractName; three CREATEs share the name `Uniboost`, so they are matched by
  *      address, never by name alone), with a success receipt. An unrecorded CREATE is refused;
  *   2. live code at every recorded address (`cast code` against $RPC_MAINNET; the URL is never echoed);
  *   3. every CALL in run-latest has a success receipt (a failed registration or disable must not be confirmed).
@@ -36,7 +36,7 @@ const CONTRACTS = {
     UniboostEYEV2: 'Uniboost',
     UniboostSCXV2: 'Uniboost',
     UniboostFLXV2: 'Uniboost',
-    UniboostRatchetV2: 'Uniboost',
+    RatchetTreasurySplit: 'RatchetTreasurySplit', // Ratchet V2's dispatcher at index 11 (story 161)
     RatchetV2BatchNFTMinter: 'BatchNFTMinter',
     MintPageView: 'MintPageView', // progress-only: the view has no book key (ViewRouter resolves it)
 };

@@ -16,7 +16,7 @@ import {ForkBook} from "./helpers/ForkBook.sol";
 ///      Story 155: when no MultiPoolerV2 override is set the real (patched) book key is used, and a `bookPrefix` of
 ///      `\n  <key>: "0x..."` entries can be put IN FRONT of the real book: the reader takes the first match, so the
 ///      prefix overrides the V2 zero placeholders exactly as 156's patcher will fill them. Story 158: the V2 and
-///      RatchetTreasurySplit keys are forced to zero under the prefix, so this stays true after 156/157 are broadcast.
+///      RatchetTreasurySplit keys are forced to zero under the prefix, so this stays true after protocol-nft-v2 is broadcast.
 contract UniboostMultiPoolHarness is UniboostMultiPool {
     uint256 internal tol = 50;
     uint256[6] internal amounts = [
@@ -326,11 +326,12 @@ interface INFTMinterLike {
  *         ~11.157 USDC that is the FINAL V1 pool; NFTMinter.nextIndex() is 8 and the V2 book keys are the zero
  *         placeholders that go with this block (forced by the harness, whatever the real book holds today).
  *         `_wireV2` builds the protocol-nft-v2 end state by OWNER prank (the minimal subset of
- *         ProtocolNftV2LocalWiring / 156's cutover: three V2 Uniboosts mirroring V1 at split 50, Ratchet V2 at split
- *         100, MultiPoolerV2 authorised on the V2 Uniboosts only, indices 8-11 registered, V1 1/2/3 disabled) and
- *         mints V2 NFTs from a throwaway account so USDC lands on a V2 Uniboost. The V2 keys are injected through
- *         the harness book prefix, as 156's patcher will fill them. OWNER's USDC, WBTC, ETH, every LP and every new
- *         NFT id are asserted unchanged after every run.
+ *         ProtocolNftV2LocalWiring / 156's cutover: three V2 Uniboosts mirroring V1 at split 50, a stock Ratchet V2
+ *         at split 100 as on local and Sepolia (mainnet registers a RatchetTreasurySplit there, story 161; the
+ *         splitter cases below cover that), MultiPoolerV2 authorised on the V2 Uniboosts only, indices 8-11
+ *         registered, V1 1/2/3 disabled) and mints V2 NFTs from a throwaway account so USDC lands on a V2 Uniboost.
+ *         The V2 keys are injected through the harness book prefix, as 156's patcher will fill them. OWNER's USDC,
+ *         WBTC, ETH, every LP and every new NFT id are asserted unchanged after every run.
  */
 contract UniboostMultiPoolV2ForkTest is Test {
     uint256 constant FORK_BLOCK = 26_663_800;

@@ -38,7 +38,7 @@ import {ViewRouter} from "../src/views/ViewRouter.sol";
 ///              stream / lockable minter and the Uniboost retains nothing. Story 157: once DeployMocks Phase 11.24
 ///              has swapped `RatchetTreasurySplit` in at index 11, the step instead asserts that pot + treasury
 ///              receive 100% of the price and that neither the splitter nor the retired Uniboost retains anything
-///              (the exact 25/75 split is AcceptRatchetTreasurySplitLocal's job);
+///              (the exact 60/40 split is AcceptRatchetTreasurySplitLocal's job);
 ///           6. one NEW lock of ids [8, 9, 10, 11] x [1, 1, 1, 1] on StepLockGate: reserved 4, one id-8 burned at
 ///              once, ids 9/10/11 escrowed;
 ///           7. MintPageView (via ViewRouter, page keccak256("mint")) rows 8-11 at offsets 39/45/51/57 read the

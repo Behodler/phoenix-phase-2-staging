@@ -6,9 +6,12 @@ import {Vm} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BatchNFTMinter} from "nft-staking/BatchNFTMinter.sol";
 import {Uniboost} from "@yield-claim-nft/dispatchers/Uniboost.sol";
+import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
 import {DeployMainnetProtocolNftV2} from "../script/DeployMainnetProtocolNftV2.s.sol";
 import {VerifyProtocolNftV2Mainnet} from "../script/VerifyProtocolNftV2Mainnet.s.sol";
 import {ForkBook} from "./helpers/ForkBook.sol";
+import {MockSafe} from "./helpers/MockSafe.sol";
+import {MockTreasurySafe} from "../src/mocks/MockTreasurySafe.sol";
 
 /// @dev The cutover with its I/O seams pinned: preview (OWNER prank), a scratch progress file, OWNER's ETH read from
 ///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override. Story 158: the
@@ -32,6 +35,8 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
     uint256[] internal stopIds;
     bool internal pendingNonceSet;
     uint256 internal pendingNonce;
+    bool internal creditSafeAfterTx;
+    uint256 internal resetSplitAfterTx;
 
     function setProgressPath(string memory p) external {
         progressPath = p;
@@ -74,6 +79,23 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
 
     function setCreditOwnerAfterTx(bool c) external {
         creditOwnerAfterTx = c;
+    }
+
+    function setCreditSafeAfterTx(bool c) external {
+        creditSafeAfterTx = c;
+    }
+
+    /// @dev Put the splitter's split back to 100 right after the `n`th tx.
+    function setResetSplitAfterTx(uint256 n) external {
+        resetSplitAfterTx = n;
+    }
+
+    function preflight() external {
+        _preflight();
+    }
+
+    function requireTreasuryConfig(address treasury, uint256 nudgeSplit) external pure {
+        _requireTreasuryConfig(treasury, nudgeSplit);
     }
 
     function _progressFile() internal view override returns (string memory) {
@@ -125,6 +147,13 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
         }
         if (snapshotStops) stopIds.push(vm.snapshotState());
         if (creditOwnerAfterTx) vm.deal(OWNER, OWNER.balance + 1);
+        if (creditSafeAfterTx) {
+            vm.mockCall(USDC, abi.encodeCall(IERC20.balanceOf, (TREASURY_SAFE)), abi.encode(safeUsdcBefore + 1));
+        }
+        if (txCount == resetSplitAfterTx) {
+            vm.prank(OWNER);
+            ratchetSplitter.setNudgeSplit(100);
+        }
     }
 }
 
@@ -167,6 +196,21 @@ interface IFGate {
     function acceptedIndices() external view returns (uint256[] memory);
 }
 
+interface IFStreamer {
+    function streams(address batchMinter, address token)
+        external
+        view
+        returns (uint256 duration, uint256 buffer, uint256 rewardPerSecond, uint256 lastUpdate);
+}
+
+interface IFLockable {
+    function isNudgeToken(address token) external view returns (bool);
+}
+
+interface IFBlacklist {
+    function isBlacklisted(address account) external view returns (bool);
+}
+
 interface IFHook {
     function mintDebt() external view returns (uint256);
 }
@@ -175,11 +219,17 @@ interface IFHook {
  * @title ProtocolNftV2ForkTest  (phStaging2:156)
  * @notice Mainnet fork (skipped without RPC_MAINNET) at block 26,663,926, the state story 156 read. Runs the cutover in
  *         preview (OWNER prank), then the verifier against a book patched with the fork-local addresses, then mints as
- *         a throwaway buyer (never OWNER): V2 mints accrue no phUSD mint debt, V1 mints revert, Ratchet V2 retains
- *         nothing and sends its whole price to the nudge stream. OWNER's balances are asserted unchanged throughout.
+ *         a throwaway buyer (never OWNER): V2 mints accrue no phUSD mint debt, V1 mints revert, Ratchet V2 (the
+ *         RatchetTreasurySplit, story 161) retains nothing and sends 60% to the nudge stream and 40% to the treasury
+ *         Safe. OWNER's balances are asserted unchanged throughout.
+ *
+ *         The real Safe was deployed at block 26,725,889, after the pin, so setUp etches a MockSafe at its address.
+ *         `test_fork_realSafe_passesPreflight` runs the preflight at a later pin against the real one.
  */
 contract ProtocolNftV2ForkTest is Test {
     uint256 constant FORK_BLOCK = 26_663_926;
+    uint256 constant FORK_BLOCK_REAL_SAFE = 26_756_786;
+    uint256 constant TXS = 43;
 
     address constant OWNER = 0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6;
     address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
@@ -192,6 +242,7 @@ contract ProtocolNftV2ForkTest is Test {
     address constant GATE = 0x469D20a316bE3Ff01EE01b590211392B07fd98fB;
     address constant LOCKABLE = 0x67Ea62610B035EdfA767a7d55a99432A48D6E50f;
     address constant STREAMER = 0xF54fD70F4767d675FB7dBb932132465db23213bc;
+    address constant SAFE = 0xB6B021c0df82Fb07E33bc58E2f844B04D1cB478D;
     address constant MPV2 = 0x6a9E95F8ceA268584a3571BAA98241323DE38fbE;
     address constant EYE_BM = 0xbbE6c8D4b31E1507376B7c34b4a82C48158F2811;
     address constant VIEW_ROUTER = 0xC17Ce1cE5ebB43fc0cfda9Fe8BbC849c0894631a;
@@ -210,6 +261,8 @@ contract ProtocolNftV2ForkTest is Test {
             return;
         }
         vm.createSelectFork(rpc, FORK_BLOCK);
+        vm.etch(SAFE, type(MockSafe).runtimeCode);
+        MockSafe(SAFE).setThreshold(2);
         v1 = [EYE, SCX, FLX];
         s = new ProtocolNftV2Harness();
         s.setProgressPath(MISSING_PROGRESS);
@@ -222,7 +275,7 @@ contract ProtocolNftV2ForkTest is Test {
         book = ForkBook.force(book, "UniboostEYEV2", s.v2At(0));
         book = ForkBook.force(book, "UniboostSCXV2", s.v2At(1));
         book = ForkBook.force(book, "UniboostFLXV2", s.v2At(2));
-        book = ForkBook.force(book, "UniboostRatchetV2", address(s.ratchetV2()));
+        book = ForkBook.force(book, "RatchetTreasurySplit", address(s.ratchetSplitter()));
         book = ForkBook.force(book, "RatchetV2BatchNFTMinter", address(s.ratchetV2BatchMinter()));
     }
 
@@ -325,12 +378,15 @@ contract ProtocolNftV2ForkTest is Test {
 
     function test_fork_cutover_fullOrder_endState_ownerUntouched() public {
         uint256[16] memory before = _ownerState();
+        uint256 safeBefore = IERC20(USDC).balanceOf(SAFE);
         s.run();
-        // 4 Uniboost CREATEs + 4 x (setMinter, setRecipient, setNudgeStreamer, setDonationSplit) = 20; 3 pooler auths;
+        // 3 Uniboost CREATEs + 3 x (setMinter, setRecipient, setNudgeStreamer, setDonationSplit) = 15; the splitter CREATE
+        // + setMinter, setRecipient, setNudgeStreamer, setTreasury, setNudgeSplit = 6; 3 pooler auths;
         // 4 registrations; 4 gate acceptances; 3 batch-minter repoints + CREATE + setTokenMinter + setDispatcherIndex;
-        // view CREATE + setPage; 3 disables = 42. No setMetadata (V1 metadata is empty on mainnet).
-        assertEq(s.txCount(), 42, "42 transactions");
-        assertEq(s.ownerInvariantChecks(), 42, "OWNER invariant after every tx");
+        // view CREATE + setPage; 3 disables = 43. No setMetadata (V1 metadata is empty on mainnet).
+        assertEq(s.txCount(), TXS, "43 transactions");
+        assertEq(s.deployedThisRun(), 6, "6 CREATEs");
+        assertEq(s.ownerInvariantChecks(), TXS, "OWNER invariant after every tx");
 
         IFNFTMinter nft = IFNFTMinter(NFT_MINTER);
         assertEq(nft.nextIndex(), 12);
@@ -348,12 +404,19 @@ contract ProtocolNftV2ForkTest is Test {
             assertEq(address(uint160(uint256(vm.load(s.v2At(i), bytes32(uint256(1)))))), NFT_MINTER, "V2 minter set");
         }
         (address r, uint256 rp, uint256 rg,) = nft.configs(11);
-        assertEq(r, address(s.ratchetV2()));
+        assertEq(r, address(s.ratchetSplitter()));
         (, uint256 p1_,,) = nft.configs(1);
         assertEq(rp, p1_, "Ratchet V2 at the lowest V1 price (EYE at this block)");
         assertEq(rg, 1);
-        assertEq(s.ratchetV2().donationSplit(), 100);
-        assertEq(s.ratchetV2().poolerAuthVersion(MPV2), 0, "no pooler on Ratchet V2");
+        RatchetTreasurySplit split = s.ratchetSplitter();
+        assertEq(split.owner(), OWNER);
+        assertEq(split.primeToken(), USDC);
+        assertEq(split.recipient(), LOCKABLE);
+        assertEq(split.nudgeStreamer(), STREAMER);
+        assertEq(split.treasury(), SAFE, "the pinned treasury Safe");
+        assertEq(split.nudgeSplit(), 60, "60% to the pot");
+        assertEq(address(uint160(uint256(vm.load(address(split), bytes32(uint256(1)))))), NFT_MINTER, "splitter minter");
+        assertEq(IERC20(USDC).balanceOf(SAFE), safeBefore, "the cutover moves no USDC to the Safe");
         assertTrue(IFGate(GATE).enabled());
         assertEq(IFGate(GATE).acceptedIndices().length, 7);
         assertEq(BatchNFTMinter(EYE_BM).dispatcherIndex(), 8);
@@ -396,7 +459,7 @@ contract ProtocolNftV2ForkTest is Test {
         s.run();
         VerifyProtocolNftV2Harness v = _verifier();
         v.run();
-        assertEq(v.verifiedRatchetV2(), address(s.ratchetV2()));
+        assertEq(v.verifiedRatchetSplitter(), address(s.ratchetSplitter()));
         assertEq(v.verifiedMintPageView(), address(s.mintPageView()));
     }
 
@@ -480,28 +543,209 @@ contract ProtocolNftV2ForkTest is Test {
         }
     }
 
-    /// @dev Ratchet V2 retains nothing: the whole price goes to the stream (direct mint and its new batch minter).
-    function test_fork_ratchetV2Mint_retainsNothing_wholePriceToStream() public {
+    /// @dev The treasury share of one mint: 40% of the price, floored.
+    function _treasuryShare(uint256 price) internal pure returns (uint256) {
+        return (price * 40) / 100;
+    }
+
+    /// @dev Ratchet V2 retains nothing: 40% of each price (floored per mint) to the Safe, the rest to the stream. A batch's
+    ///      treasury share is the sum of the per-mint floors, not the floor of the total.
+    function test_fork_ratchetV2Mint_splits60Pot40Treasury_directAndBatch() public {
         s.run();
+        uint256[16] memory before = _ownerState();
         address buyer = makeAddr("ratchetBuyer");
-        address r = address(s.ratchetV2());
+        address r = address(s.ratchetSplitter());
         uint256 supply = IERC20(PHUSD).totalSupply();
         uint256 side = _streamSide();
+        uint256 safe = IERC20(USDC).balanceOf(SAFE);
         uint256 price = _mintAs(buyer, 11);
-        assertEq(IERC20(USDC).balanceOf(r), 0, "Ratchet V2 retains nothing");
-        assertEq(_streamSide() - side, price, "100% to the stream");
+        assertEq(IERC20(USDC).balanceOf(SAFE) - safe, _treasuryShare(price), "40% (floored) to the Safe");
+        assertEq(_streamSide() - side, price - _treasuryShare(price), "60% and the dust to the stream");
+        assertEq(IERC20(USDC).balanceOf(r), 0, "the splitter retains nothing");
 
+        // Five mints, each 1 bp dearer than the last.
+        uint256 paidExpected;
+        uint256 treasuryExpected;
+        (, uint256 p,,) = IFNFTMinter(NFT_MINTER).configs(11);
+        for (uint256 i; i < 5; i++) {
+            paidExpected += p;
+            treasuryExpected += _treasuryShare(p);
+            p += p / 10_000;
+        }
+        assertLt(treasuryExpected, _treasuryShare(paidExpected), "this batch tells the two roundings apart");
         BatchNFTMinter rbm = s.ratchetV2BatchMinter();
         deal(USDC, buyer, 100e6);
         side = _streamSide();
+        safe = IERC20(USDC).balanceOf(SAFE);
         vm.startPrank(buyer);
         IERC20(USDC).approve(address(rbm), 100e6);
-        uint256 paid = rbm.batchMint(2, buyer, 100e6, 0);
+        uint256 paid = rbm.batchMint(5, buyer, 100e6, 0);
         vm.stopPrank();
-        assertEq(IFNFTMinter(NFT_MINTER).balanceOf(buyer, 11), 3);
+        assertEq(IFNFTMinter(NFT_MINTER).balanceOf(buyer, 11), 6);
+        assertEq(paid, paidExpected, "batch price");
+        assertEq(IERC20(USDC).balanceOf(SAFE) - safe, treasuryExpected, "batch: the sum of per-mint floors to the Safe");
+        assertEq(_streamSide() - side, paid - treasuryExpected, "batch: everything else to the stream");
         assertEq(IERC20(USDC).balanceOf(r), 0, "still nothing retained");
-        assertEq(_streamSide() - side, paid, "batch: 100% to the stream");
         assertEq(IERC20(PHUSD).totalSupply(), supply, "phUSD supply unchanged");
+        _assertOwnerUnchanged(before);
+    }
+
+    /// @dev Both kill switches send 100% of the next mint to the pot.
+    function _assertKillSwitch(bytes memory call_) internal {
+        s.run();
+        _ownerCalls(address(s.ratchetSplitter()), call_);
+        uint256 side = _streamSide();
+        uint256 safe = IERC20(USDC).balanceOf(SAFE);
+        uint256 price = _mintAs(makeAddr("killSwitchBuyer"), 11);
+        assertEq(_streamSide() - side, price, "100% to the pot");
+        assertEq(IERC20(USDC).balanceOf(SAFE), safe, "nothing to the Safe");
+    }
+
+    function test_fork_killSwitch_split100_sendsNextMintToPot() public {
+        _assertKillSwitch(abi.encodeCall(RatchetTreasurySplit.setNudgeSplit, (100)));
+    }
+
+    function test_fork_killSwitch_treasuryZero_sendsNextMintToPot() public {
+        _assertKillSwitch(abi.encodeCall(RatchetTreasurySplit.setTreasury, (address(0))));
+    }
+
+    function _ownerCalls(address to, bytes memory data) internal {
+        vm.prank(OWNER);
+        (bool ok,) = to.call(data);
+        assertTrue(ok, "OWNER call");
+    }
+
+    // ------------------------------------------------------------------ the splitter: config, preflight, verifier
+
+    function test_fork_treasuryConfig_refusals() public {
+        vm.expectRevert(bytes("config: TREASURY_SAFE is unset (zero)"));
+        s.requireTreasuryConfig(address(0), 60);
+        vm.expectRevert(bytes("config: TREASURY_SAFE is the OWNER Ledger - never"));
+        s.requireTreasuryConfig(OWNER, 60);
+        vm.expectRevert(bytes("config: RATCHET_V2_NUDGE_SPLIT must be in (0,100)"));
+        s.requireTreasuryConfig(SAFE, 0);
+        vm.expectRevert(bytes("config: RATCHET_V2_NUDGE_SPLIT must be in (0,100)"));
+        s.requireTreasuryConfig(SAFE, 100);
+        s.requireTreasuryConfig(SAFE, 60);
+    }
+
+    function test_fork_preflight_refusesTreasuryWithNoCode() public {
+        vm.etch(SAFE, "");
+        vm.expectRevert(bytes("preflight: TREASURY_SAFE has no code (not a deployed Safe)"));
+        s.run();
+    }
+
+    function test_fork_preflight_refusesTreasuryThatIsNotASafe() public {
+        vm.etch(SAFE, address(new MockTreasurySafe(makeAddr("signer"))).code);
+        vm.expectRevert(bytes("preflight: TREASURY_SAFE does not answer getThreshold() (not a Safe)"));
+        s.run();
+    }
+
+    function test_fork_preflight_refusesThresholdOne() public {
+        MockSafe(SAFE).setThreshold(1);
+        vm.expectRevert(bytes("preflight: TREASURY_SAFE threshold < 2 (one signer could empty it)"));
+        s.run();
+    }
+
+    function test_fork_preflight_refusesOwnerAsSafeSigner() public {
+        MockSafe(SAFE).setOwner(OWNER, true);
+        vm.expectRevert(bytes("preflight: OWNER is a signer of TREASURY_SAFE"));
+        s.run();
+    }
+
+    function test_fork_preflight_refusesBlacklistedSafe() public {
+        vm.mockCall(USDC, abi.encodeCall(IFBlacklist.isBlacklisted, (SAFE)), abi.encode(true));
+        vm.expectRevert(bytes("preflight: TREASURY_SAFE is blacklisted by USDC (every index-11 mint would revert)"));
+        s.run();
+    }
+
+    /// @notice The whole preflight against the REAL Safe, at a block after it was deployed. Nothing is etched.
+    function test_fork_realSafe_passesPreflight() public {
+        vm.createSelectFork(vm.envString("RPC_MAINNET"), FORK_BLOCK_REAL_SAFE);
+        ProtocolNftV2Harness h = new ProtocolNftV2Harness();
+        h.setProgressPath(MISSING_PROGRESS);
+        assertGt(SAFE.code.length, 0, "the real Safe");
+        assertEq(MockSafe(SAFE).getThreshold(), 2, "2-of-3");
+        h.preflight();
+    }
+
+    /// @dev Adopt `a` as the recorded splitter on a fresh chain.
+    function _expectAdoptedSplitterRefused(string memory name, address a, string memory reason) internal {
+        string memory path = _scratch(name);
+        vm.writeFile(path, _progressWith(_plannedEntry("RatchetTreasurySplit", a, 1)));
+        s.setProgressPath(path);
+        vm.expectRevert(bytes(reason));
+        s.run();
+        vm.removeFile(path);
+    }
+
+    function test_fork_preflight_refusesAdoptedSplitterOfAnotherOwner() public {
+        address a = address(new RatchetTreasurySplit(USDC, makeAddr("attacker")));
+        _expectAdoptedSplitterRefused("foreign", a, "preflight: adopted RatchetTreasurySplit owner != OWNER");
+    }
+
+    function test_fork_preflight_refusesAdoptedSplitterWithAnotherPrime() public {
+        address a = address(new RatchetTreasurySplit(WBTC, OWNER));
+        _expectAdoptedSplitterRefused("prime", a, "preflight: adopted RatchetTreasurySplit prime != USDC");
+    }
+
+    /// @dev Registration re-checks the splitter: a split moved after wiring stops the cutover before index 11 exists.
+    function test_fork_register11_refusesIfSplitMovedAfterWiring() public {
+        s.setResetSplitAfterTx(27); // registerDispatcher(10) is tx 27, registerDispatcher(11) is tx 28
+        vm.expectRevert(bytes("splitter: nudgeSplit not set before index 11 is registered"));
+        s.run();
+    }
+
+    function test_fork_verifier_failsOnUnregisteredStream() public {
+        s.run();
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.mockCall(STREAMER, abi.encodeCall(IFStreamer.streams, (LOCKABLE, USDC)), abi.encode(uint256(0), 0, 0, 0));
+        vm.expectRevert(bytes("end state: (lockable minter, USDC) stream is not registered on NudgeStreamerV2"));
+        v.run();
+    }
+
+    function test_fork_verifier_failsWhenUsdcNotWhitelisted() public {
+        s.run();
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.mockCall(LOCKABLE, abi.encodeCall(IFLockable.isNudgeToken, (USDC)), abi.encode(false));
+        vm.expectRevert(bytes("end state: USDC not whitelisted on lockable minter"));
+        v.run();
+    }
+
+    function test_fork_verifier_failsOnRetunedSplit() public {
+        s.run();
+        _ownerCalls(address(s.ratchetSplitter()), abi.encodeCall(RatchetTreasurySplit.setNudgeSplit, (75)));
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.expectRevert(bytes(string.concat(END_STATE, "nudgeSplit 75 != pinned 60. ", RETUNE)));
+        v.run();
+    }
+
+    function test_fork_verifier_failsOnAnotherTreasury() public {
+        s.run();
+        address other = makeAddr("anotherTreasury");
+        _ownerCalls(address(s.ratchetSplitter()), abi.encodeCall(RatchetTreasurySplit.setTreasury, (other)));
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.expectRevert(
+            bytes(string.concat(END_STATE, "treasury ", vm.toString(other), " != pinned TREASURY_SAFE. ", RETUNE))
+        );
+        v.run();
+    }
+
+    /// @dev Anyone can send the splitter dust: neither the verifier nor a resumed cutover may fail on it.
+    function test_fork_strayUsdcOnSplitter_onlyWarns() public {
+        Plan memory p = _plan();
+        _stopAfter(p, TXS);
+        deal(USDC, p.at[3], 123);
+        string memory path = _scratch("dust");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run(); // ends with _requireEndState
+        vm.removeFile(path);
+        assertEq(h.txCount(), 0);
+
+        s = h; // the verifier reads the book patched with h's addresses
+        _verifier().run();
+        assertEq(IERC20(USDC).balanceOf(p.at[3]), 123, "the dust is still there");
     }
 
     // ------------------------------------------------------------------ safety rails
@@ -509,6 +753,14 @@ contract ProtocolNftV2ForkTest is Test {
     function test_fork_ownerInvariant_firesOnCredit() public {
         s.setCreditOwnerAfterTx(true);
         vm.expectPartialRevert(DeployMainnetProtocolNftV2.OwnerBalanceChanged.selector);
+        s.run();
+    }
+
+    /// @dev The treasury Safe's USDC must not move during the cutover.
+    function test_fork_safeBalanceGuard_firesOnChange() public {
+        uint256 b = IERC20(USDC).balanceOf(SAFE);
+        s.setCreditSafeAfterTx(true);
+        vm.expectRevert(abi.encodeWithSelector(DeployMainnetProtocolNftV2.TreasuryBalanceChanged.selector, b, b + 1));
         s.run();
     }
 
@@ -552,7 +804,7 @@ contract ProtocolNftV2ForkTest is Test {
             ",",
             _entry("UniboostFLXV2", s.v2At(2), 3),
             ",",
-            _entry("UniboostRatchetV2", address(s.ratchetV2()), 4),
+            _entry("RatchetTreasurySplit", address(s.ratchetSplitter()), 4),
             ",",
             _entry("RatchetV2BatchNFTMinter", address(s.ratchetV2BatchMinter()), 5),
             ",",
@@ -566,7 +818,7 @@ contract ProtocolNftV2ForkTest is Test {
         again.run();
         vm.removeFile(PROGRESS_SCRATCH);
         assertEq(again.txCount(), 0, "nothing to send");
-        assertEq(address(again.ratchetV2()), address(s.ratchetV2()));
+        assertEq(address(again.ratchetSplitter()), address(s.ratchetSplitter()));
         assertEq(address(again.mintPageView()), address(s.mintPageView()));
     }
 
@@ -582,7 +834,7 @@ contract ProtocolNftV2ForkTest is Test {
             ",",
             _entry("UniboostFLXV2", s.v2At(2), 3),
             ",",
-            _entry("UniboostRatchetV2", address(s.ratchetV2()), 4),
+            _entry("RatchetTreasurySplit", address(s.ratchetSplitter()), 4),
             ",",
             _entry("RatchetV2BatchNFTMinter", address(s.ratchetV2BatchMinter()), 5),
             ",",
@@ -618,7 +870,7 @@ contract ProtocolNftV2ForkTest is Test {
             "UniboostEYEV2",
             "UniboostSCXV2",
             "UniboostFLXV2",
-            "UniboostRatchetV2",
+            "RatchetTreasurySplit",
             "RatchetV2BatchNFTMinter",
             "MintPageView"
         ];
@@ -629,7 +881,7 @@ contract ProtocolNftV2ForkTest is Test {
             h.v2At(0),
             h.v2At(1),
             h.v2At(2),
-            address(h.ratchetV2()),
+            address(h.ratchetSplitter()),
             address(h.ratchetV2BatchMinter()),
             address(h.mintPageView())
         ];
@@ -652,7 +904,7 @@ contract ProtocolNftV2ForkTest is Test {
             p.nonces[i] = h.createNonce(keys[i]);
             assertEq(p.at[i], vm.computeCreateAddress(OWNER, p.nonces[i]), "planned address is OWNER's CREATE");
         }
-        assertEq(p.stops.length, 42, "42 planned txs");
+        assertEq(p.stops.length, TXS, "43 planned txs");
     }
 
     /// @dev Put the chain where a broadcast that stopped after `sent` txs leaves it.
@@ -708,7 +960,7 @@ contract ProtocolNftV2ForkTest is Test {
 
     /// @notice The audit's case (pps76l1): six CREATEs recorded, the broadcast stopped after tx 8. EYE V2 is wired, SCX
     ///         V2 is half wired, and the other four recorded addresses have no code. The resume just finishes.
-    function test_fork_resume_stoppedAfterTx8_sendsRemaining34() public {
+    function test_fork_resume_stoppedAfterTx8_sendsRemaining35() public {
         uint256[16] memory before = _ownerState();
         Plan memory p = _plan();
         _stopAfter(p, 8);
@@ -720,7 +972,7 @@ contract ProtocolNftV2ForkTest is Test {
         ProtocolNftV2Harness h = _resume(path);
         h.run(); // ends with _requireEndState
         vm.removeFile(path);
-        assertEq(h.txCount(), 34, "only the unsent txs");
+        assertEq(h.txCount(), 35, "only the unsent txs");
         assertEq(h.deployedThisRun(), 4, "the four CREATEs that never landed");
         assertEq(h.v2At(0), p.at[0], "EYE V2 adopted");
         assertEq(h.v2At(1), p.at[1], "SCX V2 adopted");
@@ -729,7 +981,7 @@ contract ProtocolNftV2ForkTest is Test {
     }
 
     /// @notice Six CREATEs recorded and not one tx sent (e.g. the first signature was rejected on the Ledger).
-    function test_fork_resume_nothingLanded_sendsAll42() public {
+    function test_fork_resume_nothingLanded_sendsAll43() public {
         Plan memory p = _plan();
         _stopAfter(p, 0);
         string memory path = _scratch("none");
@@ -737,23 +989,129 @@ contract ProtocolNftV2ForkTest is Test {
         ProtocolNftV2Harness h = _resume(path);
         h.run();
         vm.removeFile(path);
-        assertEq(h.txCount(), 42);
+        assertEq(h.txCount(), TXS);
         assertEq(h.deployedThisRun(), 6);
     }
 
     /// @notice Every possible stopping point resumes with exactly the unsent txs, from the file as first written.
     function test_fork_resume_everyStoppingPoint_finishes() public {
         string memory path = _scratch("every");
-        // Deployed before the snapshots: each revert resets it, and 43 deployments would exceed the test gas limit.
+        // Deployed before the snapshots: each revert resets it, and 44 deployments would exceed the test gas limit.
         ProtocolNftV2Harness h = _resume(path);
         Plan memory p = _plan();
         vm.writeFile(path, _plannedProgress(p));
-        for (uint256 left; left <= 42; left++) {
-            _stopAfter(p, 42 - left);
+        for (uint256 left; left <= TXS; left++) {
+            _stopAfter(p, TXS - left);
             h.run();
             assertEq(h.txCount(), left, "exactly the unsent txs");
         }
         vm.removeFile(path);
+    }
+
+    /// @notice Stopped between `setTreasury` (tx 20) and `setNudgeSplit` (tx 21): index 11 does not exist yet, and the
+    ///         resume sends the missing setter before it registers anything.
+    function test_fork_resume_stoppedBetweenTreasuryAndSplit_finishes() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 20);
+        RatchetTreasurySplit r = RatchetTreasurySplit(p.at[3]);
+        assertEq(r.treasury(), SAFE, "setTreasury landed");
+        assertEq(r.nudgeSplit(), 100, "setNudgeSplit did not");
+        assertEq(IFNFTMinter(NFT_MINTER).nextIndex(), 8, "index 11 is not registered");
+        string memory path = _scratch("tx20");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), TXS - 20, "only the unsent txs");
+        assertEq(address(h.ratchetSplitter()), address(r), "the splitter is adopted");
+        assertEq(r.nudgeSplit(), 60);
+    }
+
+    /// @notice Whatever tx a broadcast stops after, index 11 is either absent or fully wired at 60/40 to the Safe.
+    function test_fork_index11_neverMintableAtAnotherSplit() public {
+        Plan memory p = _plan();
+        uint256 registeredAt;
+        for (uint256 sent = 1; sent <= TXS; sent++) {
+            _stopAfter(p, sent);
+            (address d,,,) = IFNFTMinter(NFT_MINTER).configs(11);
+            if (d == address(0)) continue;
+            if (registeredAt == 0) registeredAt = sent;
+            assertEq(d, p.at[3], "index 11 is the splitter");
+            assertEq(RatchetTreasurySplit(d).treasury(), SAFE);
+            assertEq(RatchetTreasurySplit(d).nudgeSplit(), 60);
+        }
+        assertEq(registeredAt, 28, "registerDispatcher(11) is tx 28");
+    }
+
+    // ---- a re-run after the owner changed a registered splitter: refused at the end state, splitter untouched
+
+    string constant END_STATE = "end state: RatchetTreasurySplit ";
+    string constant RETUNE =
+        "RETUNE: if it was deliberate, update TREASURY_SAFE / RATCHET_V2_NUDGE_SPLIT in the CONFIG BLOCK to match.";
+    string constant KILL_SWITCH =
+        "KILL SWITCH (100% to the pot): red is expected, and the constants cannot be changed to match. To resume a partly broadcast cutover, restore the pinned values on chain.";
+
+    /// @dev Stop after `sent` txs (index 11 registered at 28), let OWNER change the splitter, re-run: refused with `reason`,
+    ///      and not one setter is sent to the splitter even in the local pass.
+    function _expectRerunLeavesSplitterAlone(
+        string memory name,
+        uint256 sent,
+        bytes memory change,
+        string memory reason
+    ) internal returns (RatchetTreasurySplit r) {
+        Plan memory p = _plan();
+        _stopAfter(p, sent);
+        r = RatchetTreasurySplit(p.at[3]);
+        _ownerCalls(address(r), change);
+        string memory path = _scratch(name);
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        bytes4[6] memory setters = [
+            RatchetTreasurySplit.setTreasury.selector,
+            RatchetTreasurySplit.setNudgeSplit.selector,
+            RatchetTreasurySplit.setRecipient.selector,
+            RatchetTreasurySplit.setNudgeStreamer.selector,
+            bytes4(keccak256("setMinter(address)")),
+            bytes4(keccak256("setMetadata(string,string,string)"))
+        ];
+        for (uint256 i; i < setters.length; i++) {
+            vm.expectCall(address(r), abi.encodeWithSelector(setters[i]), 0);
+        }
+        vm.expectRevert(bytes(string.concat(END_STATE, reason)));
+        h.run();
+        vm.removeFile(path);
+    }
+
+    function test_fork_rerun_afterRetune_refusesAndKeepsLiveSplit() public {
+        RatchetTreasurySplit r = _expectRerunLeavesSplitterAlone(
+            "retune",
+            TXS,
+            abi.encodeCall(RatchetTreasurySplit.setNudgeSplit, (75)),
+            string.concat("nudgeSplit 75 != pinned 60. ", RETUNE)
+        );
+        assertEq(r.nudgeSplit(), 75, "the live value stands");
+        assertEq(r.treasury(), SAFE);
+    }
+
+    function test_fork_rerun_afterSplit100_refusesAndKeepsKillSwitch() public {
+        RatchetTreasurySplit r = _expectRerunLeavesSplitterAlone(
+            "kill100",
+            30,
+            abi.encodeCall(RatchetTreasurySplit.setNudgeSplit, (100)),
+            string.concat("nudgeSplit 100 != pinned 60. ", KILL_SWITCH)
+        );
+        assertEq(r.nudgeSplit(), 100, "the kill switch stands");
+    }
+
+    function test_fork_rerun_afterTreasuryZero_refusesAndKeepsKillSwitch() public {
+        RatchetTreasurySplit r = _expectRerunLeavesSplitterAlone(
+            "killzero",
+            30,
+            abi.encodeCall(RatchetTreasurySplit.setTreasury, (address(0))),
+            string.concat("treasury ", vm.toString(address(0)), " != pinned TREASURY_SAFE. ", KILL_SWITCH)
+        );
+        assertEq(r.treasury(), address(0), "the kill switch stands");
+        assertEq(r.nudgeSplit(), 60);
     }
 
     /// @notice The preview of a resume ignores the same entries, so it shows the human what the broadcast will send.
@@ -766,7 +1124,7 @@ contract ProtocolNftV2ForkTest is Test {
         h.setProgressPath(path);
         h.run();
         vm.removeFile(path);
-        assertEq(h.txCount(), 34);
+        assertEq(h.txCount(), 35);
     }
 
     /// @notice A tx really in flight: refused in both modes, naming the nonce to wait for.
@@ -817,10 +1175,10 @@ contract ProtocolNftV2ForkTest is Test {
     ///         A preview signs nothing and has no entry in doubt, so it does not check.
     function test_fork_resume_allCreatesLanded_callPending_refusesBroadcastOnly() public {
         Plan memory p = _plan();
-        _stopAfter(p, 39); // setPage sent; the three V1 disables remain
+        _stopAfter(p, 40); // setPage sent; the three V1 disables remain
         string memory path = _scratch("call");
         vm.writeFile(path, _plannedProgress(p));
-        uint256 confirmed = p.firstNonce + 39;
+        uint256 confirmed = p.firstNonce + 40;
 
         ProtocolNftV2Harness h = _resume(path);
         h.setPendingNonce(confirmed + 1);
@@ -854,7 +1212,7 @@ contract ProtocolNftV2ForkTest is Test {
         ProtocolNftV2Harness h = _resume(path);
         h.run();
         vm.removeFile(path);
-        assertEq(h.txCount(), 42);
+        assertEq(h.txCount(), TXS);
         address[6] memory a = _created(h);
         for (uint256 i; i < 6; i++) {
             assertTrue(a[i] != p.at[i], "a new address");

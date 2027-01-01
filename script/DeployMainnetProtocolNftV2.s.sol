@@ -5,6 +5,7 @@ import "@forge-std/Script.sol";
 import "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Uniboost} from "@yield-claim-nft/dispatchers/Uniboost.sol";
+import {RatchetTreasurySplit} from "@yield-claim-nft/dispatchers/RatchetTreasurySplit.sol";
 import {DefaultDispatchHook} from "@yield-claim-nft/hooks/DefaultDispatchHook.sol";
 import {ITokenMinterV2} from "@yield-claim-nft/interfaces/ITokenMinterV2.sol";
 import {INFTMinterV2} from "@yield-claim-nft/interfaces/INFTMinterV2.sol";
@@ -81,11 +82,23 @@ interface IPNV2MintPageView {
     function getData(address user) external view returns (uint256[] memory);
 }
 
-/// @dev ATokenDispatcherV2 metadata views (D9).
+/// @dev ATokenDispatcherV2 metadata (D9).
 interface IPNV2Metadata {
     function name() external view returns (string memory);
     function image() external view returns (string memory);
     function description() external view returns (string memory);
+    function setMetadata(string calldata name_, string calldata image_, string calldata description_) external;
+}
+
+/// @dev What the preflight reads to prove the treasury is a multi-signature Safe (phStaging2:161).
+interface IPNV2Safe {
+    function getThreshold() external view returns (uint256);
+    function isOwner(address owner) external view returns (bool);
+}
+
+/// @dev USDC's blacklist view: a blacklisted treasury would make every index-11 mint revert.
+interface IPNV2Blacklist {
+    function isBlacklisted(address account) external view returns (bool);
 }
 
 /// @dev PauserV2's registration view.
@@ -164,7 +177,11 @@ abstract contract ProtocolNftV2MainnetBase is Script {
     //   - Ratchet V2 start price = the LOWEST of the live index-1/2/3 prices (11.027061 USDC at that block), growth 1 bp
     //     (matches the index-4 step's own growth, so the lock margin erodes no faster than the step price rises).
     //   - donationSplit: 50 for the three V2 Uniboosts (as V1: half to the nudge pot, half retained for
-    //     MultiPoolerV2 to pool); 100 for Ratchet V2 (the whole price to the nudge pot, nothing retained, D11 guard 4).
+    //     MultiPoolerV2 to pool).
+    //   - Ratchet V2 is a `RatchetTreasurySplit`, not a Uniboost: of each mint, RATCHET_V2_NUDGE_SPLIT percent goes to
+    //     the nudge pot and the rest to TREASURY_SAFE. Source: owner decision, 60% pot / 40% treasury (phStaging2:161).
+    //     Nothing is retained on the dispatcher. After a deliberate retune on chain (split 1-99, non-zero treasury),
+    //     update these two constants so the verifier matches.
     // A price that differs from D2 is an OVERRIDE: set PRICES_FROM_LIVE_V1 = false AND every PRICE_OVERRIDE_* below,
     // and record the human's sign-off in the story. With PRICES_FROM_LIVE_V1 = false any zero override is refused.
     // =====================================================================================================
@@ -176,7 +193,10 @@ abstract contract ProtocolNftV2MainnetBase is Script {
     uint256 internal constant V2_GROWTH_BPS = 2;
     uint256 internal constant RATCHET_V2_GROWTH_BPS = 1;
     uint256 internal constant V2_DONATION_SPLIT = 50;
-    uint256 internal constant RATCHET_V2_DONATION_SPLIT = 100;
+    /// @dev The Phoenix Treasury Safe (2-of-3, OWNER is not a signer). Checked on chain by `_requireTreasurySafe`.
+    address internal constant TREASURY_SAFE = 0xB6B021c0df82Fb07E33bc58E2f844B04D1cB478D;
+    /// @dev Percent of each Ratchet V2 mint sent to the nudge POT; the other 40 go to TREASURY_SAFE.
+    uint256 internal constant RATCHET_V2_NUDGE_SPLIT = 60;
     /// @dev Sanity band for every start price (6-dp USDC): a live V1 price outside [5, 50] USDC is refused rather
     ///      than copied (it would mean a misread or an unexpected repricing). Live prices are ~11.0-11.2 USDC.
     uint256 internal constant MIN_SANE_PRICE = 5e6;
@@ -199,7 +219,9 @@ abstract contract ProtocolNftV2MainnetBase is Script {
     string internal constant KEY_EYE_V2 = "UniboostEYEV2";
     string internal constant KEY_SCX_V2 = "UniboostSCXV2";
     string internal constant KEY_FLX_V2 = "UniboostFLXV2";
-    string internal constant KEY_RATCHET_V2 = "UniboostRatchetV2";
+    /// @dev Ratchet V2's dispatcher at index 11. The book key `UniboostRatchetV2` (a stock Uniboost, local and Sepolia
+    ///      only) stays zero on mainnet: that contract is never deployed there.
+    string internal constant KEY_RATCHET_SPLIT = "RatchetTreasurySplit";
     string internal constant KEY_RATCHET_V2_BM = "RatchetV2BatchNFTMinter";
     /// @dev Progress-only key: the view has no book key (ViewRouter is the sole resolution path, story 078).
     string internal constant KEY_MINT_PAGE_VIEW = "MintPageView";
@@ -232,7 +254,7 @@ abstract contract ProtocolNftV2MainnetBase is Script {
             "config: RATCHET_V2_GROWTH_BPS unset or out of range"
         );
         require(V2_DONATION_SPLIT > 0 && V2_DONATION_SPLIT < 100, "config: V2_DONATION_SPLIT must be in (0,100)");
-        require(RATCHET_V2_DONATION_SPLIT == 100, "config: RATCHET_V2_DONATION_SPLIT must be 100 (D11 guard 4)");
+        _requireTreasuryConfig(TREASURY_SAFE, RATCHET_V2_NUDGE_SPLIT);
         require(MIN_SANE_PRICE > 0 && MIN_SANE_PRICE < MAX_SANE_PRICE, "config: price sanity band unset");
         if (!PRICES_FROM_LIVE_V1) {
             require(
@@ -241,6 +263,13 @@ abstract contract ProtocolNftV2MainnetBase is Script {
                 "config: PRICES_FROM_LIVE_V1 is false but a PRICE_OVERRIDE_* is unset (zero)"
             );
         }
+    }
+
+    /// @dev Takes its inputs as arguments so a test can prove each refusal (the constants themselves are valid).
+    function _requireTreasuryConfig(address treasury, uint256 nudgeSplit) internal pure {
+        require(treasury != address(0), "config: TREASURY_SAFE is unset (zero)");
+        require(treasury != OWNER, "config: TREASURY_SAFE is the OWNER Ledger - never");
+        require(nudgeSplit > 0 && nudgeSplit < 100, "config: RATCHET_V2_NUDGE_SPLIT must be in (0,100)");
     }
 
     function _requireSanePrice(uint256 p, string memory what) internal pure {
@@ -275,7 +304,7 @@ abstract contract ProtocolNftV2MainnetBase is Script {
     function _requireBookKeyPresent(string memory book, string memory key) internal pure {
         require(
             vm.indexOf(book, string.concat("\n  ", key, ": \"")) != type(uint256).max,
-            string.concat("address book: key ", key, " missing (story 154 adds it as a zero placeholder)")
+            string.concat("address book: key ", key, " missing (stories 154 and 157 added it as a zero placeholder)")
         );
     }
 
@@ -308,7 +337,7 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         _requireBookKeyPresent(book, KEY_EYE_V2);
         _requireBookKeyPresent(book, KEY_SCX_V2);
         _requireBookKeyPresent(book, KEY_FLX_V2);
-        _requireBookKeyPresent(book, KEY_RATCHET_V2);
+        _requireBookKeyPresent(book, KEY_RATCHET_SPLIT);
         _requireBookKeyPresent(book, KEY_RATCHET_V2_BM);
     }
 
@@ -376,10 +405,24 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         return keccak256(type(DefaultDispatchHook).runtimeCode);
     }
 
+    /// @notice D5: the (lockable minter, USDC) stream exists and USDC is whitelisted. The splitter's setters check
+    ///         neither, and without them every index-11 mint reverts. Shared by the preflight and the end state
+    ///         (`stage` prefixes the message). The stream is never registered here: that resets its live window.
+    function _requireStreamReady(string memory stage) internal view {
+        (uint256 duration,,,) = IPNV2Streamer(NUDGE_STREAMER_V2).streams(LOCKABLE_MINTER, USDC);
+        require(
+            duration > 0, string.concat(stage, ": (lockable minter, USDC) stream is not registered on NudgeStreamerV2")
+        );
+        require(
+            IPNV2Lockable(LOCKABLE_MINTER).isNudgeToken(USDC),
+            string.concat(stage, ": USDC not whitelisted on lockable minter")
+        );
+    }
+
     // ------------------------------------------------------------------ end state (shared with the verifier)
 
     /// @notice The full post-cutover state, including the D11 inflation guards. Reverts with the first violation.
-    /// @param v2 EYE V2, SCX V2, FLX V2 (indices 8/9/10). @param r Ratchet V2 (index 11).
+    /// @param v2 EYE V2, SCX V2, FLX V2 (indices 8/9/10). @param r Ratchet V2, the RatchetTreasurySplit (index 11).
     /// @param rbm RatchetV2BatchNFTMinter. @param view_ the MintPageView the ViewRouter must route "mint" to.
     function _requireEndState(address[3] memory v2, address r, address rbm, address view_) internal view {
         IPNV2NFTMinter nft = IPNV2NFTMinter(NFT_MINTER);
@@ -415,30 +458,9 @@ abstract contract ProtocolNftV2MainnetBase is Script {
             _requireIndex(v2[i], EYE_V2_INDEX + i, V2_GROWTH_BPS, n);
         }
 
-        // 2. Ratchet V2: split 100, no pooler, no-op hook.
-        {
-            Uniboost u = Uniboost(r);
-            require(r != address(0) && r.code.length > 0, "end state: UniboostRatchetV2 has no code");
-            require(u.owner() == OWNER, "end state: UniboostRatchetV2 owner != OWNER");
-            require(_dispatcherMinter(r) == NFT_MINTER, "end state: UniboostRatchetV2 minter != NFTMinterV2");
-            require(u.recipient() == LOCKABLE_MINTER, "end state: UniboostRatchetV2 recipient != lockable minter");
-            require(u.nudgeStreamer() == NUDGE_STREAMER_V2, "end state: UniboostRatchetV2 streamer != NudgeStreamerV2");
-            require(
-                u.donationSplit() == RATCHET_V2_DONATION_SPLIT,
-                "end state: UniboostRatchetV2 donationSplit != 100 (D11 guard 4)"
-            );
-            require(u.primeToken() == USDC, "end state: UniboostRatchetV2 prime != USDC");
-            require(
-                address(u.hook()).codehash == noOp,
-                "end state: UniboostRatchetV2 hook is not DefaultDispatchHook (D11 guard 1)"
-            );
-            require(
-                u.poolerAuthVersion(MULTI_POOLER_V2) == 0,
-                "end state: MultiPoolerV2 must NOT be authorised on Ratchet V2"
-            );
-            require(!u.paused(), "end state: UniboostRatchetV2 is paused");
-            _requireIndex(r, RATCHET_V2_INDEX, RATCHET_V2_GROWTH_BPS, KEY_RATCHET_V2);
-        }
+        // 2. Ratchet V2: the RatchetTreasurySplit, wired and split as pinned, no-op hook; its stream is live.
+        _requireSplitterEndState(r);
+        _requireStreamReady("end state");
         require(nft.nextIndex() == NEXT_INDEX_AFTER, "end state: NFTMinterV2.nextIndex() != 12");
 
         // 3. D11 guard 2: V1 minting disabled for good (1/2/3 by this cutover, 7 since story 120).
@@ -480,13 +502,19 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         require(view_ != OLD_MINT_PAGE_VIEW, "end state: MintPageView is still the pre-cutover view");
         require(IPNV2ViewRouter(VIEW_ROUTER).pages(MINT_PAGE) == view_, "end state: ViewRouter mint page != new view");
         require(IPNV2MintPageView(view_).nftMinter() == NFT_MINTER, "end state: MintPageView.nftMinter != NFTMinterV2");
-        uint256[] memory data = IPNV2MintPageView(view_).getData(address(0xdEaD));
+        // Probe with an address that holds USDC, so row 11's balance field proves the row resolves the splitter's
+        // primeToken() to USDC.
+        uint256[] memory data = IPNV2MintPageView(view_).getData(NUDGE_STREAMER_V2);
         require(data.length == 63, "end state: MintPageView.getData length != 63");
         for (uint256 k; k < 4; k++) {
             uint256 off = 39 + 6 * k;
             require(data[off + 1] > 0, "end state: MintPageView row 8-11 price is zero");
             require(data[off + 5] == EYE_V2_INDEX + k, "end state: MintPageView row 8-11 index mismatch");
         }
+        require(
+            data[57 + 3] == IERC20(USDC).balanceOf(NUDGE_STREAMER_V2),
+            "end state: MintPageView row 11 does not read the splitter's prime token (USDC)"
+        );
 
         // 7. D11 guard 3: index-4 hook ratio <= the lockable minter's discountPercent.
         _requireIndex4RatioGuard();
@@ -495,6 +523,46 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         for (uint256 id = EYE_V2_INDEX; id <= RATCHET_V2_INDEX; id++) {
             require(nft.balanceOf(OWNER, id) == 0, "end state: OWNER holds a V2 / Ratchet V2 NFT");
         }
+    }
+
+    /// @notice Ratchet V2 (index 11). Never reads a Uniboost-only function: the splitter has no donationSplit, pool or
+    ///         pooler authorisation.
+    function _requireSplitterEndState(address r) internal view {
+        require(r != address(0) && r.code.length > 0, "end state: RatchetTreasurySplit has no code");
+        RatchetTreasurySplit u = RatchetTreasurySplit(r);
+        require(u.owner() == OWNER, "end state: RatchetTreasurySplit owner != OWNER");
+        require(_dispatcherMinter(r) == NFT_MINTER, "end state: RatchetTreasurySplit minter != NFTMinterV2");
+        require(u.recipient() == LOCKABLE_MINTER, "end state: RatchetTreasurySplit recipient != lockable minter");
+        require(u.nudgeStreamer() == NUDGE_STREAMER_V2, "end state: RatchetTreasurySplit streamer != NudgeStreamerV2");
+        require(u.primeToken() == USDC, "end state: RatchetTreasurySplit prime != USDC");
+        require(u.treasury() != OWNER, "end state: RatchetTreasurySplit treasury is OWNER");
+        _requireSplitterTuning(u.treasury(), u.nudgeSplit());
+        require(
+            address(u.hook()).codehash == _defaultHookCodehash(),
+            "end state: RatchetTreasurySplit hook is not DefaultDispatchHook (D11 guard 1)"
+        );
+        require(!u.paused(), "end state: RatchetTreasurySplit is paused");
+        _requireIndex(r, RATCHET_V2_INDEX, RATCHET_V2_GROWTH_BPS, KEY_RATCHET_SPLIT);
+
+        // Never a revert: anyone can send the splitter dust, and that must not block the cutover or the verifier.
+        uint256 stray = IERC20(USDC).balanceOf(r);
+        if (stray > 0) {
+            console.log("WARN|stray USDC on RatchetTreasurySplit (6dp), harmless; clear it per the runbook:", stray);
+        }
+    }
+
+    /// @dev Treasury and split equal the pins, or a message telling a retune from a kill switch (D11 guard 4).
+    function _requireSplitterTuning(address treasury, uint256 nudgeSplit) internal pure {
+        if (treasury == TREASURY_SAFE && nudgeSplit == RATCHET_V2_NUDGE_SPLIT) return;
+        string memory what = treasury != TREASURY_SAFE
+            ? string.concat("treasury ", vm.toString(treasury), " != pinned TREASURY_SAFE")
+            : string.concat("nudgeSplit ", vm.toString(nudgeSplit), " != pinned ", vm.toString(RATCHET_V2_NUDGE_SPLIT));
+        string memory why = treasury == address(0) || nudgeSplit == 100
+            ? "KILL SWITCH (100% to the pot): red is expected, and the constants cannot be changed to match. To resume a partly broadcast cutover, restore the pinned values on chain."
+            : nudgeSplit == 0
+                ? "Split 0 sends nothing to the pot and cannot be pinned: set a split of 1-99 on chain."
+                : "RETUNE: if it was deliberate, update TREASURY_SAFE / RATCHET_V2_NUDGE_SPLIT in the CONFIG BLOCK to match.";
+        revert(string.concat("end state: RatchetTreasurySplit ", what, ". ", why));
     }
 
     function _requireIndex(address d, uint256 index, uint256 growth, string memory n) internal view {
@@ -544,14 +612,19 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  1. Preflight (no tx): book == pins; nextIndex 8; V1 configs (1/2/3 enabled at 2 bp, 6/7 disabled); (lockable,
  *     USDC) stream registered and USDC whitelisted; StepLockGate enabled and accepting exactly 1/2/3 among 1..11;
  *     MultiPoolerV2 live and authorised on V1; batch minters OWNER's at 1/2/3, nudgeless; live prices read and
- *     logged; config block refuses unset values; ETH budget; the five new book keys zero OR adopted from progress.
+ *     logged; config block refuses unset values; the treasury is a Safe (code, threshold >= 2, OWNER not a signer,
+ *     not blacklisted by USDC); ETH budget; the five new book keys zero OR adopted from progress.
  *  2. Deploy + wire EYE V2 / SCX V2 / FLX V2 (stock `Uniboost`, constructed from the V1 counterpart's prime, router,
- *     target pool and target token) and Ratchet V2 (stock `Uniboost`; D1: constructor pool/target are the EYE pair
- *     and EYE, VESTIGIAL because a 100% split never retains anything to pool): `setMinter(NFTMinterV2)`,
- *     `setRecipient(lockable minter)`, `setNudgeStreamer(NudgeStreamerV2)`, `setDonationSplit` 50/50/50/100, and
- *     metadata copied from the V1 counterpart (D9: only sent when it differs; V1 metadata is empty on mainnet, so
- *     no `setMetadata` tx is expected). NO `setHook`: every one keeps its constructor's `DefaultDispatchHook`.
- *  3. `setAuthorizedPooler(MultiPoolerV2, true)` on the three V2 Uniboosts only. Never on Ratchet V2.
+ *     target pool and target token): `setMinter(NFTMinterV2)`, `setRecipient(lockable minter)`,
+ *     `setNudgeStreamer(NudgeStreamerV2)`, `setDonationSplit(50)`, and metadata copied from the V1 counterpart (D9:
+ *     only sent when it differs; V1 metadata is empty on mainnet, so no `setMetadata` tx is expected).
+ *     Then Ratchet V2, a `RatchetTreasurySplit(USDC, OWNER)` (phStaging2:161): the same minter, recipient and streamer,
+ *     then `setTreasury(TREASURY_SAFE)` and `setNudgeSplit(60)`, and metadata copied from the NudgeRatchet. Each mint
+ *     sends 60% to the nudge pot and 40% to the treasury Safe. All of it is asserted again immediately before index 11
+ *     is registered, so 11 is never mintable at another split. ONCE INDEX 11 IS REGISTERED A RE-RUN SENDS NOTHING TO
+ *     THE SPLITTER: that would undo a later retune or kill switch. The end-state check reports any mismatch instead.
+ *     NO `setHook`: every dispatcher keeps its constructor's `DefaultDispatchHook`.
+ *  3. `setAuthorizedPooler(MultiPoolerV2, true)` on the three V2 Uniboosts only (Ratchet V2 has no pooler).
  *  4. `registerDispatcher` 8 (EYE V2), 9 (SCX V2), 10 (FLX V2), 11 (Ratchet V2), in that order, each index read back.
  *  5. `StepLockGate.setAcceptedIndex(8..11, true)`. NEVER `disable()` / `enable()` (D7: the live spread is ~120 bp
  *     against maxPriceSpreadBps 10, so `enable()` would revert).
@@ -585,7 +658,8 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  PRICES (D2): see the CONFIG BLOCK in ProtocolNftV2MainnetBase (source and values).
  *
  *  NO FUNDS MOVE. OWNER's ETH (must not rise), USDC, WBTC, phUSD and every NFTMinterV2 id 0..11 balance are asserted
- *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`).
+ *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`). The treasury Safe's USDC is asserted unchanged over the
+ *  whole run (here only, not in the shared verifier: real mints raise it).
  *
  *  IDEMPOTENT / RESUMABLE. Every step is skipped when already done on-chain. Recorded CREATEs are adopted from the
  *  progress file; a book entry with no progress record is refused (double deployment). A broadcast refuses to start
@@ -605,15 +679,16 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  * Verify:    npm run protocol-nft-v2:verify      (read-only)
  */
 contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
-    /// @dev Gas budget of a fresh run: 42 txs (6 CREATEs: 4 Uniboosts, each also creating its DefaultDispatchHook, the
-    ///      batch minter and the view; 36 calls). Measured on the fork test at block 26,663,926 (story 156): ~20.8M
-    ///      including harness overhead, `test/ProtocolNftV2.fork.t.sol::test_fork_gasBudget`; 25M leaves ~20%
-    ///      headroom, and `_requiredOwnerEth` adds a further 20% (0.009 ETH at 0.3 gwei).
+    /// @dev Gas budget of a fresh run: 43 txs (6 CREATEs: 3 Uniboosts and the RatchetTreasurySplit, each also creating its
+    ///      DefaultDispatchHook, the batch minter and the view; 37 calls). Measured on the fork test at block 26,663,926
+    ///      (story 161): ~21.1M including harness overhead, `test/ProtocolNftV2.fork.t.sol::test_fork_gasBudget`; 25M
+    ///      leaves ~18% headroom, and `_requiredOwnerEth` adds a further 20% (0.009 ETH at 0.3 gwei).
     uint256 internal constant CUTOVER_GAS_BUDGET = 25_000_000;
     uint256 internal constant PREVIEW_DEFAULT_GAS_PRICE_WEI = 300_000_000;
 
     Uniboost[3] public v2;
-    Uniboost public ratchetV2;
+    /// @dev Ratchet V2's dispatcher (index 11). Not to be confused with `ratchetV2BatchMinter`, the batch minter.
+    RatchetTreasurySplit public ratchetSplitter;
     BatchNFTMinter public ratchetV2BatchMinter;
     MintPageView public mintPageView;
 
@@ -640,8 +715,10 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     }
 
     OwnerSnapshot internal ownerBefore;
+    uint256 internal safeUsdcBefore;
 
     error OwnerBalanceChanged(string stage, address asset, uint256 id, uint256 before, uint256 afterBal);
+    error TreasuryBalanceChanged(uint256 before, uint256 afterBal);
 
     function v2At(uint256 i) external view returns (address) {
         return address(v2[i]);
@@ -665,6 +742,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         _adoptFromProgress();
         _preflight();
         _snapshotOwnerBalances();
+        safeUsdcBefore = IERC20(USDC).balanceOf(TREASURY_SAFE);
         if (isPreview) _logOwnerEthBudget();
         else _requireBroadcastBudget();
 
@@ -678,17 +756,18 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
 
         _requireEndState(
             [address(v2[0]), address(v2[1]), address(v2[2])],
-            address(ratchetV2),
+            address(ratchetSplitter),
             address(ratchetV2BatchMinter),
             address(mintPageView)
         );
         _assertOwnerBalancesUnchanged("final");
+        _assertSafeUsdcUnchanged();
         if (!isPreview) _writeProgress();
 
         console.log("UniboostEYEV2           :", address(v2[0]));
         console.log("UniboostSCXV2           :", address(v2[1]));
         console.log("UniboostFLXV2           :", address(v2[2]));
-        console.log("UniboostRatchetV2       :", address(ratchetV2));
+        console.log("RatchetTreasurySplit    :", address(ratchetSplitter));
         console.log("RatchetV2BatchNFTMinter :", address(ratchetV2BatchMinter));
         console.log("MintPageView (new)      :", address(mintPageView));
         console.log("Transactions sent (or simulated):", txCount);
@@ -710,7 +789,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         for (uint256 i; i < 3; i++) {
             v2[i] = Uniboost(_adopt(_v2Key(i), true));
         }
-        ratchetV2 = Uniboost(_adopt(KEY_RATCHET_V2, true));
+        ratchetSplitter = RatchetTreasurySplit(_adopt(KEY_RATCHET_SPLIT, true));
         ratchetV2BatchMinter = BatchNFTMinter(_adopt(KEY_RATCHET_V2_BM, true));
         mintPageView = MintPageView(_adopt(KEY_MINT_PAGE_VIEW, false));
     }
@@ -810,7 +889,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
 
     /// @dev The dispatcher this cutover registers (or registered) at `index` (8..11), or 0 if not adopted.
     function _ours(uint256 index) internal view returns (address) {
-        if (index == RATCHET_V2_INDEX) return address(ratchetV2);
+        if (index == RATCHET_V2_INDEX) return address(ratchetSplitter);
         return address(v2[index - EYE_V2_INDEX]);
     }
 
@@ -890,9 +969,10 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         require(_disabled(RATCHET_V1_INDEX), "preflight: index 7 is not disabled");
 
         // D5: the (lockable, USDC) stream exists and USDC is whitelisted.
-        (uint256 duration,,,) = IPNV2Streamer(NUDGE_STREAMER_V2).streams(LOCKABLE_MINTER, USDC);
-        require(duration > 0, "preflight: (lockable minter, USDC) stream is not registered on NudgeStreamerV2");
-        require(IPNV2Lockable(LOCKABLE_MINTER).isNudgeToken(USDC), "preflight: USDC not whitelisted on lockable minter");
+        _requireStreamReady("preflight");
+
+        // phStaging2:161: 40% of every index-11 mint goes here.
+        _requireTreasurySafe();
 
         // D7: gate enabled, parameters as read, accepting exactly 1/2/3 among 1..11 (8..11 only if a resume did it).
         IPNV2Gate g = IPNV2Gate(STEP_LOCK_GATE);
@@ -955,8 +1035,9 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
                 require(v2[i].owner() == OWNER, string.concat("preflight: adopted ", _v2Key(i), " owner != OWNER"));
             }
         }
-        if (address(ratchetV2) != address(0)) {
-            require(ratchetV2.owner() == OWNER, "preflight: adopted RatchetV2 owner");
+        if (address(ratchetSplitter) != address(0)) {
+            require(ratchetSplitter.owner() == OWNER, "preflight: adopted RatchetTreasurySplit owner != OWNER");
+            require(ratchetSplitter.primeToken() == USDC, "preflight: adopted RatchetTreasurySplit prime != USDC");
         }
         if (address(ratchetV2BatchMinter) != address(0)) {
             require(ratchetV2BatchMinter.owner() == OWNER, "preflight: adopted RatchetV2BatchNFTMinter owner != OWNER");
@@ -965,7 +1046,33 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         require(
             !IPNV2PauserV2(PAUSER_V2).isRegistered(RATCHET_BATCH_MINTER), "preflight: RatchetBatchNFTMinter on PauserV2"
         );
-        console.log("Preflight OK: book == pins; V1/gate/stream/batch minters/view in the expected state");
+        console.log("Preflight OK: book == pins; V1/gate/stream/treasury/batch minters/view in the expected state");
+    }
+
+    /// @notice A positive check of what the treasury IS: a Safe that needs at least two signatures, that OWNER cannot
+    ///         sign for, and that can receive USDC.
+    function _requireTreasurySafe() internal view {
+        require(TREASURY_SAFE.code.length > 0, "preflight: TREASURY_SAFE has no code (not a deployed Safe)");
+        (bool ok, uint256 threshold) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.getThreshold, ()));
+        require(ok, "preflight: TREASURY_SAFE does not answer getThreshold() (not a Safe)");
+        require(threshold >= 2, "preflight: TREASURY_SAFE threshold < 2 (one signer could empty it)");
+        uint256 ownerSigns;
+        (ok, ownerSigns) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.isOwner, (OWNER)));
+        require(ok, "preflight: TREASURY_SAFE does not answer isOwner() (not a Safe)");
+        require(ownerSigns == 0, "preflight: OWNER is a signer of TREASURY_SAFE");
+        require(
+            !IPNV2Blacklist(USDC).isBlacklisted(TREASURY_SAFE),
+            "preflight: TREASURY_SAFE is blacklisted by USDC (every index-11 mint would revert)"
+        );
+        console.log("TREASURY|Safe / threshold:", TREASURY_SAFE, threshold);
+    }
+
+    /// @dev One returned word, or ok = false when the call fails or returns less (so the caller can say why).
+    function _readWord(address target, bytes memory data) internal view returns (bool ok, uint256 word) {
+        bytes memory ret;
+        (ok, ret) = target.staticcall(data);
+        ok = ok && ret.length >= 32;
+        if (ok) word = abi.decode(ret, (uint256));
     }
 
     // =====================================================================
@@ -973,7 +1080,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     // =====================================================================
 
     function _step2_deployAndWire() internal {
-        console.log("\n=== Step 2: deploy + wire V2 Uniboosts and Ratchet V2 (no setHook) ===");
+        console.log("\n=== Step 2: deploy + wire V2 Uniboosts and the Ratchet V2 splitter (no setHook) ===");
         address[3] memory v1 = _v1();
         for (uint256 i; i < 3; i++) {
             Uniboost src = Uniboost(v1[i]);
@@ -1001,21 +1108,70 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             );
         }
 
-        // D1: Ratchet V2 is a stock Uniboost whose pool/target (the EYE pair and EYE) are vestigial at split 100.
-        if (address(ratchetV2) == address(0)) {
-            Uniboost eye = Uniboost(UNIBOOST_EYE);
-            uint256 nonce = vm.getNonce(OWNER);
-            _begin("2.deploy UniboostRatchetV2");
-            ratchetV2 = new Uniboost(eye.primeToken(), eye.router(), eye.targetPool(), eye.targetToken(), OWNER);
-            _end();
-            _recordCreate(KEY_RATCHET_V2, nonce);
-            console.log("UniboostRatchetV2 deployed:", address(ratchetV2));
-        }
-        _wire(ratchetV2, KEY_RATCHET_V2, RATCHET_V2_DONATION_SPLIT);
-        _copyMetadata(address(ratchetV2), NUDGE_RATCHET, KEY_RATCHET_V2);
+        _deployAndWireSplitter();
     }
 
-    /// @dev setMinter / setRecipient / setNudgeStreamer / setDonationSplit, each only when not already in place.
+    /// @notice Ratchet V2 (phStaging2:161). Nothing is sent once index 11 is registered with it: re-sending a setter
+    ///         would undo a later retune or kill switch. Before that, a resume sends whichever setters are missing.
+    function _deployAndWireSplitter() internal {
+        if (address(ratchetSplitter) == address(0)) {
+            uint256 nonce = vm.getNonce(OWNER);
+            _begin("2.deploy RatchetTreasurySplit");
+            ratchetSplitter = new RatchetTreasurySplit(USDC, OWNER);
+            _end();
+            _recordCreate(KEY_RATCHET_SPLIT, nonce);
+            console.log("RatchetTreasurySplit deployed:", address(ratchetSplitter));
+        }
+        RatchetTreasurySplit r = ratchetSplitter;
+        if (_dispatcherAt(RATCHET_V2_INDEX) == address(r)) {
+            console.log(
+                "RatchetTreasurySplit already registered at 11: nothing is sent to it (the end state checks it)"
+            );
+            return;
+        }
+        if (_dispatcherMinter(address(r)) != NFT_MINTER) {
+            _begin("2.RatchetTreasurySplit.setMinter(NFTMinterV2)");
+            r.setMinter(NFT_MINTER);
+            _end();
+        }
+        if (r.recipient() != LOCKABLE_MINTER) {
+            _begin("2.RatchetTreasurySplit.setRecipient(lockable minter)");
+            r.setRecipient(LOCKABLE_MINTER);
+            _end();
+        }
+        if (r.nudgeStreamer() != NUDGE_STREAMER_V2) {
+            _begin("2.RatchetTreasurySplit.setNudgeStreamer(NudgeStreamerV2)");
+            r.setNudgeStreamer(NUDGE_STREAMER_V2);
+            _end();
+        }
+        if (r.treasury() != TREASURY_SAFE) {
+            _begin("2.RatchetTreasurySplit.setTreasury(TREASURY_SAFE)");
+            r.setTreasury(TREASURY_SAFE);
+            _end();
+        }
+        if (r.nudgeSplit() != RATCHET_V2_NUDGE_SPLIT) {
+            _begin(string.concat("2.RatchetTreasurySplit.setNudgeSplit(", vm.toString(RATCHET_V2_NUDGE_SPLIT), ")"));
+            r.setNudgeSplit(RATCHET_V2_NUDGE_SPLIT);
+            _end();
+        }
+        _copyMetadata(address(r), NUDGE_RATCHET, KEY_RATCHET_SPLIT);
+        _requireSplitterReady();
+    }
+
+    /// @dev Everything index 11 needs BEFORE it is mintable. Called after wiring and again right before registration.
+    function _requireSplitterReady() internal view {
+        RatchetTreasurySplit r = ratchetSplitter;
+        require(r.owner() == OWNER, "splitter: owner != OWNER");
+        require(r.primeToken() == USDC, "splitter: prime != USDC");
+        require(r.treasury() == TREASURY_SAFE, "splitter: treasury not set before index 11 is registered");
+        require(r.nudgeSplit() == RATCHET_V2_NUDGE_SPLIT, "splitter: nudgeSplit not set before index 11 is registered");
+        require(_dispatcherMinter(address(r)) == NFT_MINTER, "splitter: minter not set");
+        require(r.recipient() == LOCKABLE_MINTER, "splitter: recipient not set");
+        require(r.nudgeStreamer() == NUDGE_STREAMER_V2, "splitter: streamer not set");
+        require(address(r.hook()).codehash == _defaultHookCodehash(), "splitter: hook not default");
+    }
+
+    /// @dev Uniboosts only: setMinter / setRecipient / setNudgeStreamer / setDonationSplit, each only when not already in place.
     function _wire(Uniboost u, string memory n, uint256 split) internal {
         require(u.owner() == OWNER, string.concat("step 2: ", n, " owner != OWNER"));
         require(u.primeToken() == USDC, string.concat("step 2: ", n, " prime != USDC"));
@@ -1061,12 +1217,12 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             return;
         }
         _begin(string.concat("2.", n, ".setMetadata(copy)"));
-        Uniboost(dst).setMetadata(nm, im, de);
+        d.setMetadata(nm, im, de);
         _end();
     }
 
     function _step3_authorisePooler() internal {
-        console.log("\n=== Step 3: MultiPoolerV2 authorised on the three V2 Uniboosts (never Ratchet V2) ===");
+        console.log("\n=== Step 3: MultiPoolerV2 authorised on the three V2 Uniboosts (Ratchet V2 has none) ===");
         for (uint256 i; i < 3; i++) {
             if (v2[i].poolerAuthVersion(MULTI_POOLER_V2) != v2[i].authVersion()) {
                 _begin(string.concat("3.", _v2Key(i), ".setAuthorizedPooler(MultiPoolerV2,true)"));
@@ -1078,7 +1234,6 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
                 string.concat("step 3: ", _v2Key(i), " does not authorise MultiPoolerV2")
             );
         }
-        require(ratchetV2.poolerAuthVersion(MULTI_POOLER_V2) == 0, "step 3: MultiPoolerV2 authorised on Ratchet V2");
     }
 
     /// @notice D2 start prices. Read from the LIVE V1 configs at registration time (the V1 indices are still enabled
@@ -1109,6 +1264,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             uint256 growth = k == 3 ? RATCHET_V2_GROWTH_BPS : V2_GROWTH_BPS;
             if (nft.dispatcherToIndex(d) == 0) {
                 require(nft.nextIndex() == idx, "step 4: NFTMinterV2.nextIndex() is not the expected next index");
+                if (idx == RATCHET_V2_INDEX) _requireSplitterReady();
                 _begin(string.concat("4.registerDispatcher(", vm.toString(idx), ")"));
                 nft.registerDispatcher(d, p[k], growth);
                 _end();
@@ -1252,6 +1408,13 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         console.log(string.concat(stage, ": OWNER invariant OK (nothing credited to or taken from the Ledger)"));
     }
 
+    /// @notice No mint happens during the cutover, so the treasury Safe's USDC must not move either.
+    function _assertSafeUsdcUnchanged() internal view {
+        uint256 b = IERC20(USDC).balanceOf(TREASURY_SAFE);
+        if (b != safeUsdcBefore) revert TreasuryBalanceChanged(safeUsdcBefore, b);
+        console.log("final: treasury Safe USDC unchanged (6dp):", b);
+    }
+
     // =====================================================================
     // Broadcast plumbing
     // =====================================================================
@@ -1392,7 +1555,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             c = _addContract(_v2Key(i), address(v2[i]), "Uniboost");
             if (bytes(c).length > 0) contracts = c;
         }
-        c = _addContract(KEY_RATCHET_V2, address(ratchetV2), "Uniboost");
+        c = _addContract(KEY_RATCHET_SPLIT, address(ratchetSplitter), "RatchetTreasurySplit");
         if (bytes(c).length > 0) contracts = c;
         c = _addContract(KEY_RATCHET_V2_BM, address(ratchetV2BatchMinter), "BatchNFTMinter");
         if (bytes(c).length > 0) contracts = c;

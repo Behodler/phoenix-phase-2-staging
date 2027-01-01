@@ -74,6 +74,8 @@
 // Updated 2026-12-21: RatchetTreasurySplit added as a ZERO placeholder by hand (story 157, ratchet-treasury-split) so the
 // key-set matches ContractAddresses; the human's ratchet-treasury-split:broadcast (replaceDispatcher(11, ...)) deploys it
 // and scripts/patch-mainnet-addresses-ratchet-treasury-split.js fills it. UniboostRatchetV2 keeps the retired stock Uniboost.
+// Updated 2027-01-01 (comments only, story 161): that swap is retired, never broadcast. The protocol-nft-v2 cutover registers
+// the RatchetTreasurySplit at index 11 itself and its patcher fills that key. UniboostRatchetV2 stays zero on mainnet.
 import { ContractAddresses } from './addresses';
 
 
@@ -273,16 +275,16 @@ export const mainnetAddresses: ContractAddresses = {
   RatchetBatchNFTMinter: "0x81896f48a95abea255cd38a3010e985b6051a1c7",
   // Story 154 (protocol-nft-v2): ZERO placeholders until the human broadcasts phStaging2:156, whose patcher fills
   // them. V2 protocol NFTs EYE/SCX/FLX at NFTMinterV2 indices 8/9/10 (Uniboosts with NO mint-debt hook, never
-  // stakeable) and Ratchet V2 at index 11 (a Uniboost with donationSplit 100), plus Ratchet V2's nudgeless batch
+  // stakeable) and Ratchet V2 at index 11 (the RatchetTreasurySplit below), plus Ratchet V2's nudgeless batch
   // minter. EyeBatchNFTMinter / ScxBatchNFTMinter / FlxBatchNFTMinter keep their addresses (repointed to 8/9/10).
   UniboostEYEV2: "0x0000000000000000000000000000000000000000",
   UniboostSCXV2: "0x0000000000000000000000000000000000000000",
   UniboostFLXV2: "0x0000000000000000000000000000000000000000",
+  // UniboostRatchetV2 (a stock Uniboost, local and Sepolia only) was never deployed on mainnet: it stays zero.
   UniboostRatchetV2: "0x0000000000000000000000000000000000000000",
   RatchetV2BatchNFTMinter: "0x0000000000000000000000000000000000000000",
-  // Story 157 (ratchet-treasury-split): ZERO placeholder until the human broadcasts the swap that replaces the stock
-  // Ratchet V2 (UniboostRatchetV2, kept above as the retired dispatcher) at NFTMinterV2 index 11 with a
-  // RatchetTreasurySplit (nudgeSplit % to the nudge pot, the rest to the treasury Safe).
+  // Story 161: Ratchet V2's dispatcher at NFTMinterV2 index 11, 60% of each mint to the nudge pot and 40% to the treasury
+  // Safe. ZERO placeholder until the human's protocol-nft-v2:broadcast, whose patcher fills it.
   RatchetTreasurySplit: "0x0000000000000000000000000000000000000000",
 };
 

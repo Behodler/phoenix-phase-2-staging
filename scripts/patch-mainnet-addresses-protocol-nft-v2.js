@@ -14,8 +14,9 @@
  *
  * WHAT IT TOUCHES (by NAME, never by line number)
  *   server/deployments/mainnet-addresses.ts (hand-maintained; NEVER regenerated): FILLS ONLY the five zero
- *   placeholders story 154 added: UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, UniboostRatchetV2 and
- *   RatchetV2BatchNFTMinter. The SAME address already present is success (idempotent); ANY other non-zero value is a
+ *   placeholders UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, RatchetTreasurySplit (Ratchet V2's dispatcher at index
+ *   11, story 161) and RatchetV2BatchNFTMinter. UniboostRatchetV2 STAYS ZERO: that stock Uniboost is never deployed on
+ *   mainnet, and the patcher refuses if the key holds anything else. The SAME address already present is success (idempotent); ANY other non-zero value is a
  *   COLLIDE and NOTHING is written. The V1 keys (UniboostEYE/SCX/FLX, NudgeRatchet, RatchetBatchNFTMinter) and the
  *   repointed Eye/Scx/FlxBatchNFTMinter keep their values byte-for-byte; the patcher refuses if any is not the
  *   expected address. The new MintPageView has no book key (ViewRouter resolves it) and is not written. Adds a dated
@@ -23,9 +24,10 @@
  *   ContractAddresses interface. Nothing else is written: no PauserV2Registry change, no hooks publish.
  *
  * ON-CHAIN GATE (skippable with --skip-chain-check on scratch copies only)
- *   The UI-facing book must not name the contracts before the cutover finished: each V2 Uniboost and Ratchet V2 owned
- *   by OWNER, recipient the lockable minter, streamer NudgeStreamerV2, split 50/50/50/100, registered at 8/9/10/11 on
- *   NFTMinterV2; MultiPoolerV2 authorised on the three V2 and not on Ratchet V2; StepLockGate accepts 8..11;
+ *   The UI-facing book must not name the contracts before the cutover finished: each V2 Uniboost owned by OWNER,
+ *   recipient the lockable minter, streamer NudgeStreamerV2, donationSplit 50, MultiPoolerV2 authorised, registered at
+ *   8/9/10 on NFTMinterV2; the RatchetTreasurySplit owned by OWNER, same recipient and streamer, primeToken USDC,
+ *   nudgeSplit 60, treasury the Phoenix Treasury Safe, registered at 11; StepLockGate accepts 8..11;
  *   RatchetV2BatchNFTMinter owner OWNER, tokenMinter NFTMinterV2, index 11, nudge 0, pauser 0, not on PauserV2;
  *   V1 indices 1/2/3 disabled (the last step ran).
  *
@@ -53,11 +55,18 @@ const DEFAULT_ADDRESSES_FILE = path.join(ROOT, 'server', 'deployments', 'mainnet
 const INTERFACE_FILE = path.join(ROOT, 'server', 'deployments', 'addresses.ts');
 
 /** The book keys this patcher fills (the MintPageView progress entry has no book key). */
-const KEYS = ['UniboostEYEV2', 'UniboostSCXV2', 'UniboostFLXV2', 'UniboostRatchetV2', 'RatchetV2BatchNFTMinter'];
-const INDEX = { UniboostEYEV2: '8', UniboostSCXV2: '9', UniboostFLXV2: '10', UniboostRatchetV2: '11' };
-const SPLIT = { UniboostEYEV2: '50', UniboostSCXV2: '50', UniboostFLXV2: '50', UniboostRatchetV2: '100' };
+const KEYS = ['UniboostEYEV2', 'UniboostSCXV2', 'UniboostFLXV2', 'RatchetTreasurySplit', 'RatchetV2BatchNFTMinter'];
+const UNIBOOST_INDEX = { UniboostEYEV2: '8', UniboostSCXV2: '9', UniboostFLXV2: '10' };
+const UNIBOOST_SPLIT = '50';
+const SPLITTER = 'RatchetTreasurySplit';
+const SPLITTER_INDEX = '11';
+/** Percent of each Ratchet V2 mint to the nudge pot; must equal RATCHET_V2_NUDGE_SPLIT in the cutover script. */
+const NUDGE_SPLIT = '60';
 
 const OWNER = '0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6';
+/** The Phoenix Treasury Safe; must equal TREASURY_SAFE in the cutover script. */
+const TREASURY_SAFE = '0xB6B021c0df82Fb07E33bc58E2f844B04D1cB478D';
+const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
 const NFT_MINTER = '0x39Af088408e815844c567037C157B31d48d2E10F';
 const LOCKABLE_MINTER = '0x67Ea62610B035EdfA767a7d55a99432A48D6E50f';
 const NUDGE_STREAMER_V2 = '0xF54fD70F4767d675FB7dBb932132465db23213bc';
@@ -74,6 +83,7 @@ const KEPT = {
     EyeBatchNFTMinter: '0xbbe6c8d4b31e1507376b7c34b4a82c48158f2811',
     ScxBatchNFTMinter: '0x2a1a8fd7ba06a6d1b91385a3c56d2f2cd261e4d4',
     FlxBatchNFTMinter: '0x4695fd1067fb402dcd4551d5c87b84021bed0629',
+    UniboostRatchetV2: ZERO_ADDRESS, // never deployed on mainnet (local and Sepolia only)
 };
 const HEADER_MARKER = 'protocol-nft-v2 cutover (story 156)';
 
@@ -162,24 +172,32 @@ function requireOnChain(addrs) {
     };
     const eqAddr = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 
-    for (const k of Object.keys(INDEX)) {
+    // What every dispatcher of this cutover shares.
+    const requireDispatcher = (k, index) => {
         const u = addrs[k];
         if (!eqAddr(call(u, 'owner()(address)'), OWNER)) fail(5, `${k} owner() is not the Ledger owner ${OWNER}`);
         if (!eqAddr(call(u, 'recipient()(address)'), LOCKABLE_MINTER)) fail(5, `${k} recipient() is not the lockable minter`);
         if (!eqAddr(call(u, 'nudgeStreamer()(address)'), NUDGE_STREAMER_V2)) fail(5, `${k} nudgeStreamer() is not NudgeStreamerV2`);
-        if (call(u, 'donationSplit()(uint256)') !== SPLIT[k]) fail(5, `${k} donationSplit() is not ${SPLIT[k]}`);
-        if (call(NFT_MINTER, 'dispatcherToIndex(address)(uint256)', u) !== INDEX[k]) {
-            fail(5, `${k} is not registered at NFTMinterV2 index ${INDEX[k]} - the cutover did not reach step 4`);
+        if (call(NFT_MINTER, 'dispatcherToIndex(address)(uint256)', u) !== index) {
+            fail(5, `${k} is not registered at NFTMinterV2 index ${index} - the cutover did not reach step 4`);
         }
+        if (call(STEP_LOCK_GATE, 'acceptedIndex(uint256)(bool)', index) !== 'true') {
+            fail(5, `StepLockGate does not accept index ${index} - the cutover did not reach step 5`);
+        }
+    };
+    for (const [k, index] of Object.entries(UNIBOOST_INDEX)) {
+        const u = addrs[k];
+        requireDispatcher(k, index);
+        if (call(u, 'donationSplit()(uint256)') !== UNIBOOST_SPLIT) fail(5, `${k} donationSplit() is not ${UNIBOOST_SPLIT}`);
         const av = call(u, 'authVersion()(uint256)');
-        const pav = call(u, 'poolerAuthVersion(address)(uint256)', MULTI_POOLER_V2);
-        if (k === 'UniboostRatchetV2') {
-            if (pav !== '0') fail(5, 'MultiPoolerV2 is authorised on Ratchet V2 (it must never be)');
-        } else if (pav !== av) fail(5, `${k} does not authorise MultiPoolerV2`);
-        if (call(STEP_LOCK_GATE, 'acceptedIndex(uint256)(bool)', INDEX[k]) !== 'true') {
-            fail(5, `StepLockGate does not accept index ${INDEX[k]} - the cutover did not reach step 5`);
-        }
+        if (call(u, 'poolerAuthVersion(address)(uint256)', MULTI_POOLER_V2) !== av) fail(5, `${k} does not authorise MultiPoolerV2`);
     }
+    // The splitter is not a Uniboost: donationSplit / authVersion / poolerAuthVersion would revert on it.
+    const splitter = addrs[SPLITTER];
+    requireDispatcher(SPLITTER, SPLITTER_INDEX);
+    if (!eqAddr(call(splitter, 'primeToken()(address)'), USDC)) fail(5, `${SPLITTER} primeToken() is not USDC`);
+    if (!eqAddr(call(splitter, 'treasury()(address)'), TREASURY_SAFE)) fail(5, `${SPLITTER} treasury() is not the Safe ${TREASURY_SAFE}`);
+    if (call(splitter, 'nudgeSplit()(uint256)') !== NUDGE_SPLIT) fail(5, `${SPLITTER} nudgeSplit() is not ${NUDGE_SPLIT}`);
     const bm = addrs.RatchetV2BatchNFTMinter;
     if (!eqAddr(call(bm, 'owner()(address)'), OWNER)) fail(5, `RatchetV2BatchNFTMinter owner() is not the Ledger owner ${OWNER}`);
     if (!eqAddr(call(bm, 'tokenMinter()(address)'), NFT_MINTER)) fail(5, 'RatchetV2BatchNFTMinter tokenMinter() is not NFTMinterV2');
@@ -193,7 +211,7 @@ function requireOnChain(addrs) {
             fail(5, `V1 index ${i} is still mintable - the cutover did not reach step 8`);
         }
     }
-    console.log('  on-chain: V2 Uniboosts 8/9/10 + Ratchet V2 11 wired, registered and accepted; V1 1/2/3 disabled');
+    console.log('  on-chain: V2 Uniboosts 8/9/10 + RatchetTreasurySplit 11 (60% pot / 40% treasury Safe) wired, registered and accepted; V1 1/2/3 disabled');
     console.log('  on-chain: RatchetV2BatchNFTMinter index 11, nudge off, not on PauserV2, owned by the Ledger owner');
 }
 
@@ -254,7 +272,7 @@ function patchBook(opts, addrs) {
     if (!source.includes(HEADER_MARKER)) {
         source = source.replace(
             /(?=^import \{ ContractAddresses \})/m,
-            `// Updated ${today}: ${HEADER_MARKER} — UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, UniboostRatchetV2 and ` +
+            `// Updated ${today}: ${HEADER_MARKER} — UniboostEYEV2, UniboostSCXV2, UniboostFLXV2, RatchetTreasurySplit and ` +
                 'RatchetV2BatchNFTMinter FILLED from progress.protocol-nft-v2.1.json; V1 Uniboost keys kept (V1 minting disabled, staking live).\n'
         );
     }

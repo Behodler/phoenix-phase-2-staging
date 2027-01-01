@@ -3,6 +3,10 @@
  * patch-mainnet-addresses-ratchet-treasury-split.js  (phStaging2:157, epic ratchet-treasury-split; modelled on
  * patch-mainnet-addresses-protocol-nft-v2.js)
  *
+ * UNUSED since phStaging2:161. The swap below was retired without ever being broadcast: the protocol-nft-v2 cutover now
+ * registers the RatchetTreasurySplit at index 11 itself, and patch-mainnet-addresses-protocol-nft-v2.js fills its key.
+ * Kept for the record (repo convention), with no npm key and no test. Everything below describes the retired swap.
+ *
  * Post-broadcast patcher for the Ratchet V2 treasury-split swap (script/SwapRatchetV2TreasurySplitMainnet.s.sol).
  * CHAINED in `ratchet-treasury-split:broadcast` after the forge run, before `npm run ratchet-treasury-split:verify`.
  * Can be re-run by hand with the same gates.

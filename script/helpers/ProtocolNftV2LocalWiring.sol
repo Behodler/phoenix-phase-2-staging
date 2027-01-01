@@ -20,7 +20,9 @@ interface IProtocolNftV2NudgeWhitelist {
 ///         (anvil, Phase 11.23) and DeployMocksSepolia (Phase 11.23) so the two stay in lockstep, and pinned by
 ///         test/DeployMocksSepoliaProtocolNftV2Params.t.sol. It mirrors the mainnet cutover phStaging2:156
 ///         prepares for the human's broadcast (design doc `docs/2026-12-19-protocol-nft-v2-and-ratchet-v2-plan.md`
-///         §3, §5.5, §5.7). The caller runs the steps in this FIXED order, so the new indices are 8-11 on every
+///         §3, §5.5, §5.7), except that on mainnet index 11 is a `RatchetTreasurySplit` from the start
+///         (phStaging2:161). Here it is a stock Uniboost until Phase 11.24 swaps the splitter in
+///         (`RatchetTreasurySplitWiring`). The caller runs the steps in this FIXED order, so the new indices are 8-11 on every
 ///         network:
 ///           1+2. `deployDispatchers`: three V2 Uniboosts (EYE / SCX / FLX) built from their V1 counterparts'
 ///                prime / router / target pool / target token, and the Ratchet V2 Uniboost (D1: a stock

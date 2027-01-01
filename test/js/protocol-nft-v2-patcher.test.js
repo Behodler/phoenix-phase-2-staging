@@ -22,13 +22,15 @@ const OWNER = '0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6';
 const NFT_MINTER = '0x39Af088408e815844c567037C157B31d48d2E10F';
 const LOCKABLE = '0x67Ea62610B035EdfA767a7d55a99432A48D6E50f';
 const STREAMER = '0xF54fD70F4767d675FB7dBb932132465db23213bc';
+const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+const TREASURY_SAFE = '0xB6B021c0df82Fb07E33bc58E2f844B04D1cB478D';
 const ZERO = '0x0000000000000000000000000000000000000000';
 
 const ADDR = {
     UniboostEYEV2: '0x1111111111111111111111111111111111111156',
     UniboostSCXV2: '0x2222222222222222222222222222222222222156',
     UniboostFLXV2: '0x3333333333333333333333333333333333333156',
-    UniboostRatchetV2: '0x4444444444444444444444444444444444444156',
+    RatchetTreasurySplit: '0x4444444444444444444444444444444444444156',
     RatchetV2BatchNFTMinter: '0x5555555555555555555555555555555555555156',
     MintPageView: '0x6666666666666666666666666666666666666156',
 };
@@ -36,7 +38,7 @@ const NAME = {
     UniboostEYEV2: 'Uniboost',
     UniboostSCXV2: 'Uniboost',
     UniboostFLXV2: 'Uniboost',
-    UniboostRatchetV2: 'Uniboost',
+    RatchetTreasurySplit: 'RatchetTreasurySplit',
     RatchetV2BatchNFTMinter: 'BatchNFTMinter',
     MintPageView: 'MintPageView',
 };
@@ -47,8 +49,9 @@ function scratchDir() {
 
 /**
  * A stub `cast`: `to-check-sum-address` echoes its argument; `code` answers STUB_CODE (default 0x60); `call` answers
- * from the happy end state unless overridden: STUB_RATCHET_POOLER (poolerAuthVersion of MultiPoolerV2 on Ratchet V2),
+ * from the happy end state unless overridden: STUB_NUDGE_SPLIT, STUB_TREASURY, STUB_PRIME (the RatchetTreasurySplit),
  * STUB_V1_DISABLED (configs(1/2/3).disabled), STUB_SCX_INDEX (dispatcherToIndex(SCX V2)), STUB_BM_REGISTERED.
+ * A Uniboost-only view on the splitter FAILS, as it would on chain: the patcher must never make that call.
  */
 function castStub() {
     const dir = scratchDir();
@@ -65,18 +68,22 @@ case "$1" in
       "recipient()(address)") echo "${LOCKABLE}" ;;
       "nudgeStreamer()(address)") echo "${STREAMER}" ;;
       "donationSplit()(uint256)")
-        if [ "$to" = "${ADDR.UniboostRatchetV2}" ]; then echo 100; else echo 50; fi ;;
+        if [ "$to" = "${ADDR.RatchetTreasurySplit}" ]; then echo "reverted: $sig" >&2; exit 1; fi; echo 50 ;;
+      "nudgeSplit()(uint256)") echo "\${STUB_NUDGE_SPLIT:-60}" ;;
+      "treasury()(address)") echo "\${STUB_TREASURY:-${TREASURY_SAFE}}" ;;
+      "primeToken()(address)") echo "\${STUB_PRIME:-${USDC}}" ;;
       "dispatcherToIndex(address)(uint256)")
         case "$arg" in
           ${ADDR.UniboostEYEV2}) echo 8 ;;
           ${ADDR.UniboostSCXV2}) echo "\${STUB_SCX_INDEX:-9}" ;;
           ${ADDR.UniboostFLXV2}) echo 10 ;;
-          ${ADDR.UniboostRatchetV2}) echo 11 ;;
+          ${ADDR.RatchetTreasurySplit}) echo 11 ;;
           *) echo 0 ;;
         esac ;;
-      "authVersion()(uint256)") echo 1 ;;
+      "authVersion()(uint256)")
+        if [ "$to" = "${ADDR.RatchetTreasurySplit}" ]; then echo "reverted: $sig" >&2; exit 1; fi; echo 1 ;;
       "poolerAuthVersion(address)(uint256)")
-        if [ "$to" = "${ADDR.UniboostRatchetV2}" ]; then echo "\${STUB_RATCHET_POOLER:-0}"; else echo 1; fi ;;
+        if [ "$to" = "${ADDR.RatchetTreasurySplit}" ]; then echo "reverted: $sig" >&2; exit 1; fi; echo 1 ;;
       "acceptedIndex(uint256)(bool)") echo true ;;
       "tokenMinter()(address)") echo "${NFT_MINTER}" ;;
       "dispatcherIndex()(uint256)") echo 11 ;;
@@ -136,7 +143,7 @@ function writeRunLatest(txs, receipts) {
     return file;
 }
 
-/** A full run: six CREATEs (four of them `Uniboost`) and two CALLs, all successful unless overridden. */
+/** A full run: six CREATEs (three of them `Uniboost`) and two CALLs, all successful unless overridden. */
 function fullRun(statusOf = () => '0x1') {
     const txs = [];
     const receipts = [];
@@ -160,7 +167,7 @@ function bookValue(book, key) {
 
 // ---------------- the real book ----------------
 
-test('real book: the five keys exist (zero until the human broadcast); V1 and batch-minter keys are as pinned', () => {
+test('real book: the five keys exist (zero until the human broadcast); V1 and batch-minter keys are as pinned, UniboostRatchetV2 is zero', () => {
     for (const k of KEYS) {
         const v = bookValue(BOOK, k);
         assert.ok(v, `${k} present`);
@@ -171,7 +178,7 @@ test('real book: the five keys exist (zero until the human broadcast); V1 and ba
 
 // ---------------- confirmer ----------------
 
-test('confirm: flips pending -> completed on live code and matching receipts (four Uniboost CREATEs by address)', () => {
+test('confirm: flips pending -> completed on live code and matching receipts (three Uniboost CREATEs by address)', () => {
     const progress = writeProgress('pending');
     const r = runNode(CONFIRM, ['--progress', progress, '--run-latest', fullRun(), '--code-stub', '1']);
     assert.equal(r.status, 0, r.stderr);
@@ -239,6 +246,7 @@ test('patch: FILLS the five zero placeholders only, behind the on-chain gate; ke
     assert.deepEqual(dataKeys(after), dataKeys(before));
     assert.match(after, /protocol-nft-v2 cutover \(story 156\)/);
     assert.ok(!after.includes(ADDR.MintPageView), 'MintPageView never written');
+    assert.equal(bookValue(book, 'UniboostRatchetV2'), ZERO, 'never deployed on mainnet, stays zero');
 });
 
 test('patch: idempotent - a second run writes nothing', () => {
@@ -278,6 +286,25 @@ test('patch: refuses a changed V1 key (exit 4)', () => {
     assert.match(r.stderr, /EyeBatchNFTMinter/);
 });
 
+test('patch: refuses a book whose UniboostRatchetV2 is not zero (exit 4)', () => {
+    const book = scratchBook();
+    const src = fs.readFileSync(book, 'utf8').replace(keyRe('UniboostRatchetV2'), '$1"0x9999999999999999999999999999999999999999"$3');
+    fs.writeFileSync(book, src);
+    const r = patch(book, writeProgress());
+    assert.equal(r.status, 4);
+    assert.match(r.stderr, /UniboostRatchetV2/);
+    assert.equal(fs.readFileSync(book, 'utf8'), src, 'nothing written');
+});
+
+// The patcher keeps its own copies of the two pinned values: they must be the cutover script's.
+test('patch: the gate checks the same treasury and split the cutover script pins', () => {
+    const sol = fs.readFileSync(path.join(ROOT, 'script', 'DeployMainnetProtocolNftV2.s.sol'), 'utf8');
+    const js = fs.readFileSync(PATCH, 'utf8');
+    const pick = (src, re) => src.match(re)[1];
+    assert.equal(pick(js, /TREASURY_SAFE = '(0x[0-9a-fA-F]{40})'/), pick(sol, /TREASURY_SAFE = (0x[0-9a-fA-F]{40});/));
+    assert.equal(pick(js, /NUDGE_SPLIT = '(\d+)'/), pick(sol, /RATCHET_V2_NUDGE_SPLIT = (\d+);/));
+});
+
 test('patch: the on-chain gate refuses an unfinished cutover (V1 still mintable) and writes nothing (exit 5)', () => {
     const book = scratchBook();
     const before = fs.readFileSync(book, 'utf8');
@@ -287,9 +314,12 @@ test('patch: the on-chain gate refuses an unfinished cutover (V1 still mintable)
     assert.equal(fs.readFileSync(book, 'utf8'), before);
 });
 
-test('patch: the on-chain gate refuses MultiPoolerV2 on Ratchet V2, a wrong index, or a PauserV2 registration', () => {
+test('patch: the on-chain gate refuses a wrong split, treasury or prime on the splitter, a wrong index, or a PauserV2 registration', () => {
     for (const [envv, re] of [
-        [{ STUB_RATCHET_POOLER: '1' }, /Ratchet V2/],
+        [{ STUB_NUDGE_SPLIT: '100' }, /RatchetTreasurySplit nudgeSplit\(\) is not 60/],
+        [{ STUB_TREASURY: ZERO }, /RatchetTreasurySplit treasury\(\) is not the Safe/],
+        [{ STUB_TREASURY: OWNER }, /RatchetTreasurySplit treasury\(\) is not the Safe/],
+        [{ STUB_PRIME: ZERO }, /RatchetTreasurySplit primeToken\(\) is not USDC/],
         [{ STUB_SCX_INDEX: '0' }, /UniboostSCXV2 is not registered/],
         [{ STUB_BM_REGISTERED: 'true' }, /PauserV2/],
     ]) {
@@ -305,7 +335,7 @@ test('patch: refuses without RPC unless --skip-chain-check (scratch copies only)
     assert.equal(r.status, 5);
     r = runNode(PATCH, ['--addresses', book, '--progress', writeProgress(), '--run-latest', NO_RUN, '--no-backup', '--skip-chain-check']);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(bookValue(book, 'UniboostRatchetV2'), ADDR.UniboostRatchetV2);
+    assert.equal(bookValue(book, 'RatchetTreasurySplit'), ADDR.RatchetTreasurySplit);
 });
 
 test('patch: a run-latest CREATE at a different contractName refuses (exit 4)', () => {

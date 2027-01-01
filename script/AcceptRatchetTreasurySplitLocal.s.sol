@@ -21,8 +21,8 @@ import {RatchetTreasurySplitWiring} from "./helpers/RatchetTreasurySplitWiring.s
 ///         If the anvil was deployed before Phase 11.24 existed (index 11 is still the stock Ratchet V2 Uniboost),
 ///         the script first SIMULATES Phase 11.24 through `RatchetTreasurySplitWiring`, as the anvil deployer, so the
 ///         split can be checked on any anvil that has the protocol-nft-v2 layout. Asserts:
-///           1. index 11 is a RatchetTreasurySplit at nudgeSplit 25 with a contract treasury (never OWNER);
-///           2. a direct mint at index 11 sends 75% (floored) to the treasury and the rest (25% + dust) to the nudge
+///           1. index 11 is a RatchetTreasurySplit at nudgeSplit 60 with a contract treasury (never OWNER);
+///           2. a direct mint at index 11 sends 40% (floored) to the treasury and the rest (60% + dust) to the nudge
 ///              stream; the splitter retains nothing;
 ///           3. the same through RatchetV2BatchNFTMinter (index-based, carried over by `replaceDispatcher`);
 ///           4. StepLockGate still accepts 11; MintPageView row 11 reads the price and the user's USDC (the
@@ -30,7 +30,7 @@ import {RatchetTreasurySplitWiring} from "./helpers/RatchetTreasurySplitWiring.s
 ///           5. the mainnet OWNER address is never credited.
 contract AcceptRatchetTreasurySplitLocal is Script {
     uint256 internal constant RATCHET_V2_INDEX = 11;
-    uint256 internal constant EXPECTED_SPLIT = 25;
+    uint256 internal constant EXPECTED_SPLIT = 60;
     /// @dev The mainnet owner Ledger: asserted untouched (it must hold nothing on this chain).
     address internal constant OWNER = 0xCad1a7864a108DBFF67F4b8af71fAB0C7A86D0B6;
 
@@ -134,12 +134,15 @@ contract AcceptRatchetTreasurySplitLocal is Script {
     function _step1Layout() internal view {
         (address d11,,, bool dis) = nft.configs(RATCHET_V2_INDEX);
         require(d11 == address(splitter) && !dis, "index 11 is not the enabled splitter");
-        require(splitter.nudgeSplit() == EXPECTED_SPLIT, "nudgeSplit is not 25");
+        require(
+            splitter.nudgeSplit() == EXPECTED_SPLIT,
+            "nudgeSplit is not 60 (an anvil deployed before story 161 has 25: restart npm run dev)"
+        );
         require(treasury != address(0) && treasury.code.length > 0, "treasury is not a contract");
         require(treasury != OWNER && treasury != splitter.owner(), "treasury is an owner");
         require(splitter.recipient() == lockable, "splitter recipient is not the lockable minter");
         require(splitter.nudgeStreamer() == address(streamer), "splitter streamer is not NudgeStreamerV2");
-        console.log("1. index 11 = RatchetTreasurySplit, nudgeSplit 25, contract treasury");
+        console.log("1. index 11 = RatchetTreasurySplit, nudgeSplit 60, contract treasury");
     }
 
     function _step2DirectMintSplits() internal {
@@ -152,8 +155,8 @@ contract AcceptRatchetTreasurySplitLocal is Script {
         nft.mint(RATCHET_V2_INDEX, buyer);
         vm.stopPrank();
         uint256 toTreasury = (p * (100 - EXPECTED_SPLIT)) / 100;
-        require(usdc.balanceOf(treasury) - t0 == toTreasury, "direct mint: treasury did not get 75%");
-        require(_pot() - pot0 == p - toTreasury, "direct mint: pot did not get 25% (+dust)");
+        require(usdc.balanceOf(treasury) - t0 == toTreasury, "direct mint: treasury did not get 40%");
+        require(_pot() - pot0 == p - toTreasury, "direct mint: pot did not get 60% (+dust)");
         require(usdc.balanceOf(address(splitter)) == 0, "direct mint: splitter retained USDC");
         require(nft.balanceOf(buyer, RATCHET_V2_INDEX) == 1, "direct mint: no NFT");
         console.log("2. direct mint at 11: price / treasury / pot (6dp):", p, toTreasury, p - toTreasury);
@@ -176,7 +179,7 @@ contract AcceptRatchetTreasurySplitLocal is Script {
         require(tGot + pGot == paid, "batch: pot + treasury != paid");
         // Each mint floors the treasury share separately, so allow one unit of dust per mint.
         uint256 want = (paid * (100 - EXPECTED_SPLIT)) / 100;
-        require(tGot <= want && want - tGot <= 2, "batch: treasury did not get ~75%");
+        require(tGot <= want && want - tGot <= 2, "batch: treasury did not get ~40%");
         require(usdc.balanceOf(address(splitter)) == 0, "batch: splitter retained USDC");
         console.log("3. batch mint x2 at 11: paid / treasury / pot (6dp):", paid, tGot, pGot);
     }
