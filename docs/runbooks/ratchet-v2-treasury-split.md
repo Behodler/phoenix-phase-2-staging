@@ -1,4 +1,36 @@
-# Runbook: Ratchet V2 treasury split (phStaging2:157)
+# Runbook: Ratchet V2 treasury split (phStaging2:157) - SUPERSEDED
+
+> **Superseded by phStaging2:161 (2027-01-01). The swap described here was never broadcast and never will be.**
+> The protocol-nft-v2 cutover registers the `RatchetTreasurySplit` at index 11 itself, at 60% nudge pot / 40% treasury Safe.
+> Use `docs/runbooks/protocol-nft-v2-cutover.md` for the broadcast, its prerequisites, the verifier and the kill switches.
+> The `ratchet-treasury-split:preview`, `:broadcast` and `:verify` keys are gone, and both scripts are in
+> `script/archives/`. Only `ratchet-treasury-split:acceptance-local` still exists.
+
+## Still valid: retune, kill switches, sink rotation
+
+Each is a direct OWNER call on the splitter (book key `RatchetTreasurySplit`).
+
+- **Retune:** `setNudgeSplit(n)` with n in 1-99 (percent to the pot), or `setTreasury(<new Safe>)`. Then update the pinned
+  constants so the verifier matches.
+- **Kill switches:** `setNudgeSplit(100)` or `setTreasury(0x0)`. Either one sends 100% to the pot. The verifier then stays
+  red until the pinned values are restored on chain. There is no stock Uniboost to roll back to.
+- **Wire the sink before the treasury.** `setTreasury(<nonzero>)` reverts unless the splitter's streamer and recipient are
+  both set (yield-claim-nft:059, audit ycn26l36).
+- **Before rotating the streamer or the recipient**, register the stream for the new pair first:
+  `registerStream(<recipient>, USDC, <duration>)` on the streamer that will be used (USDC must already be whitelisted on
+  that recipient). `setNudgeStreamer` and `setRecipient` do **not** check the registration (ycn26l39), and an
+  unregistered stream makes every mint at index 11 with a nudge share revert. Neither can be set back to zero. Never
+  re-register a pair that is already live, because that resets its stream window. The verifier is pinned to the lockable
+  minter and NudgeStreamerV2, so it fails after a rotation until those constants are updated.
+- **Pause minting at 11:** `NFTMinterV2.setDispatcherDisabled(11, true)`. This also blocks Ratchet V2 batch mints.
+- **Stray tokens** leave only through `rescueERC20(token, amount)`, which always pays the treasury and reverts while the
+  treasury is unset or is the owner.
+
+---
+
+# HISTORICAL: the retired swap
+
+Everything below describes the swap as planned by story 157. Its commands no longer exist. Do not follow it.
 
 Epic ratchet-treasury-split (yield-claim-nft:058 → phStaging2:157). The contract is `RatchetTreasurySplit`
 (`lib/yield-claim-nft/src/dispatchers/RatchetTreasurySplit.sol`). The effect on lock pricing is in

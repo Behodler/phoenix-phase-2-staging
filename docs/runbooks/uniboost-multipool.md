@@ -70,10 +70,13 @@ script handles every stage of that without a code change:
   still run. The residual stays on the dispatcher; it is never rescued, and never sent to OWNER.
 - **V1 LP stays put (D3).** The protocol-owned LP on the V1 Uniboosts (about EYE 143.1, SCX 3.78, FLX 206.5) stays on
   the dispatchers. This epic does not rescue it.
-- **Ratchet V2 is never a pool row (D1).** It is a stock Uniboost with `donationSplit = 100`: the whole mint price goes
-  to the nudge pot and nothing is retained. It has no row, and MultiPoolerV2 is never authorised on it. The script
-  also **refuses** (reverts, not skips) any pool-row dispatcher with `donationSplit() == 100`, or equal to the book's
-  `UniboostRatchetV2`. If you see that revert, the book or the cutover wiring is wrong: stop and investigate.
+- **Ratchet V2 is never a pool row (D1).** On mainnet it is a `RatchetTreasurySplit`, not a Uniboost: 60% of each mint
+  goes to the nudge pot, 40% to the treasury Safe, and nothing is retained. It has no row, no pooler and nothing to
+  pool. (Local and Sepolia first deploy a stock Uniboost with `donationSplit = 100` there, then swap the splitter in.)
+  The script refuses, by address, any pool-row dispatcher equal to the book's `RatchetTreasurySplit` or to the live
+  index-11 dispatcher. It also **refuses** (reverts, not skips) any pool-row dispatcher with `donationSplit() == 100`,
+  or equal to the book's `UniboostRatchetV2`. If you see that revert, the book or the cutover wiring is wrong: stop and
+  investigate.
 - **Mismatched keys are refused.** Once an index 8/9/10 is registered, its book key must equal
   `NFTMinter.configs(index).dispatcher`. A non-zero key that does not match reverts.
 - **Ledger note.** `scripts/uniboost-multipool-ledger-note.js` names V2 rows "EYE V2" / "SCX V2" / "FLX V2" from the

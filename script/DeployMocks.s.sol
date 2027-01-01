@@ -435,7 +435,7 @@ contract DeployMocks is Script {
     uint256 internal constant V1_PRE_DISABLE_MINTS = 3;
 
     // Story 157 (ratchet-treasury-split), Phase 11.24: RatchetTreasurySplit replaces the stock Ratchet V2 Uniboost
-    // at index 11 (`replaceDispatcher`), splitting each mint 25% to the nudge pot and 75% to a mock treasury
+    // at index 11 (`replaceDispatcher`), splitting each mint 60% to the nudge pot and 40% to a mock treasury
     // contract. `uniboostRatchetV2` keeps its `UniboostRatchetV2` key (the retired stock dispatcher).
     RatchetTreasurySplit public ratchetTreasurySplit;
     MockTreasurySafe public ratchetTreasury;
@@ -1728,8 +1728,8 @@ contract DeployMocks is Script {
 
         // ====== PHASE 11.24: ratchet-treasury-split (story 157) ======
         // APPENDED after 11.23 and before the terminal sweep, so no existing CONTRACT address moves. Mirrors the
-        // mainnet swap phStaging2:157 prepares (script/SwapRatchetV2TreasurySplitMainnet.s.sol): a
-        // RatchetTreasurySplit (25% pot / 75% treasury) replaces the stock Ratchet V2 at index 11 in place.
+        // splitter checks of the mainnet cutover (phStaging2:161, which registers it at 11 directly): a
+        // RatchetTreasurySplit (60% pot / 40% treasury) replaces the stock Ratchet V2 at index 11 in place.
         _deployRatchetTreasurySplit(deployer);
 
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
@@ -2683,7 +2683,7 @@ contract DeployMocks is Script {
         uint256[] memory row = mintPageView.getData(deployer);
         require(row[57 + 5] == 11 && row[57 + 1] == snap.price, "story-157: MintPageView row 11");
 
-        console.log("  RatchetTreasurySplit (index 11, 25% pot / 75% treasury):", address(ratchetTreasurySplit));
+        console.log("  RatchetTreasurySplit (index 11, 60% pot / 40% treasury):", address(ratchetTreasurySplit));
         console.log("  mock treasury (MockTreasurySafe, owner = deployer):", address(ratchetTreasury));
         console.log("  retired stock Ratchet V2 Uniboost (UniboostRatchetV2):", address(uniboostRatchetV2));
     }

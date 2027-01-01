@@ -30,11 +30,13 @@ import "@forge-std/console.sol";
  *         phStaging2:156's patcher fills it at the human's broadcast) or while its index is not yet registered on
  *         NFTMinter (`nextIndex() <= index`). Once registered, `configs(index).dispatcher == book address` is
  *         require()d exactly as for V1: a non-zero key that mismatches the live dispatcher is REFUSED, not skipped.
- *         RATCHET V2 IS NEVER A POOL ROW (D1): it is a stock Uniboost with donationSplit 100 that retains nothing.
+ *         RATCHET V2 IS NEVER A POOL ROW (D1): it retains nothing. On mainnet it is a `RatchetTreasurySplit` (60% nudge
+ *         pot / 40% treasury Safe), registered at index 11 by the protocol-nft-v2 cutover itself (story 161). It is not
+ *         a Uniboost at all: no `donationSplit()`, nothing to pool. Only local and Sepolia ever hold a stock Uniboost
+ *         with donationSplit 100 there, so the book's `UniboostRatchetV2` stays zero on mainnet.
  *         Every candidate dispatcher with a non-zero book key is require()d to have `donationSplit() < 100` and to
  *         differ from the book's `UniboostRatchetV2` (when that key is set). This is a safety REFUSAL, not a skip.
- *         Story 157 (ratchet-treasury-split): NFTMinter index 11 may hold a `RatchetTreasurySplit` instead, which is
- *         not a Uniboost at all (no `donationSplit()`, nothing to pool). INDEX 11 IS NEVER A POOL ROW, whatever sits
+ *         INDEX 11 IS NEVER A POOL ROW, whatever sits
  *         there: a candidate equal to the book's `RatchetTreasurySplit` (when set) or to the LIVE `configs(11)`
  *         dispatcher (once index 11 is registered) is refused by address, BEFORE any Uniboost view is called on it.
  *         A row whose simulated pool() reverts (e.g. dust the pair cannot take) is SKIPPED with its residual USDC
@@ -213,7 +215,7 @@ contract UniboostMultiPool is Script {
     uint256 public constant FLX_V2_INDEX = 10;
     /// @dev A Uniboost with this donation split retains nothing (Ratchet V2, D1) and is refused as a pool row.
     uint256 public constant RATCHET_DONATION_SPLIT = 100;
-    /// @dev Ratchet V2's NFTMinter index (story 154/156); story 157 may swap a RatchetTreasurySplit in. Never pooled.
+    /// @dev Ratchet V2's NFTMinter index (stories 154/156); a RatchetTreasurySplit on mainnet (161). Never pooled.
     uint256 public constant RATCHET_V2_INDEX = 11;
     /// @dev Number of candidate pool rows (V1 EYE/SCX/FLX + V2 EYE/SCX/FLX).
     uint256 public constant ROW_COUNT = 6;
@@ -446,7 +448,7 @@ contract UniboostMultiPool is Script {
         }
     }
 
-    /// @dev D1: Ratchet V2 (donationSplit 100, nothing retained) must never be a pool row. A refusal, not a skip.
+    /// @dev D1: Ratchet V2 (nothing retained) must never be a pool row. A refusal, not a skip.
     ///      Story 157: nor may the RatchetTreasurySplit, nor whatever dispatcher is live at index 11. The address
     ///      checks run first, because a RatchetTreasurySplit has no `donationSplit()` to call.
     function _requireNotRatchet(string memory key, IUMPUniboost u, address[3] memory ratchetV2) internal view {

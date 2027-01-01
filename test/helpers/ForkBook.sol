@@ -29,13 +29,13 @@ library ForkBook {
         _overwrite(out, key, a);
     }
 
-    /// @notice `book` as it was before the protocol-nft-v2 (156) and ratchet-treasury-split (157) broadcasts.
+    /// @notice `book` as it was before the protocol-nft-v2 broadcast (156, 161).
     function beforeProtocolNftV2(string memory book) internal pure returns (string memory out) {
         out = _copy(book);
         _zeroProtocolNftV2(out);
     }
 
-    /// @notice `book` as it was before the btc-batch-multipool (151) broadcast, and so before 156 / 157 too.
+    /// @notice `book` as it was before the btc-batch-multipool (151) broadcast, and so before protocol-nft-v2 too.
     function beforeBtcBatchMultipool(string memory book) internal pure returns (string memory out) {
         out = _copy(book);
         _overwrite(out, "MultiPoolerV2", address(0));
@@ -43,7 +43,8 @@ library ForkBook {
         _zeroProtocolNftV2(out);
     }
 
-    /// @notice The keys the 156 and 157 patchers fill.
+    /// @notice The five keys the protocol-nft-v2 patcher fills, and `UniboostRatchetV2`, which stays zero on mainnet
+    ///         (story 161: index 11 is the RatchetTreasurySplit from the start).
     function protocolNftV2Keys() internal pure returns (string[6] memory) {
         return [
             "UniboostEYEV2",

@@ -11,14 +11,21 @@ import {ProtocolNftV2MainnetBase, IPNV2ViewRouter} from "./DeployMainnetProtocol
  *         `protocol-nft-v2:broadcast` after the confirmer and the patcher; runnable alone as
  *         `npm run protocol-nft-v2:verify`.
  *
- *         Resolves UniboostEYEV2 / UniboostSCXV2 / UniboostFLXV2 / UniboostRatchetV2 / RatchetV2BatchNFTMinter from
+ *         Resolves UniboostEYEV2 / UniboostSCXV2 / UniboostFLXV2 / RatchetTreasurySplit / RatchetV2BatchNFTMinter from
  *         the address book; while a book key is still the zero placeholder it falls back to the progress file (which
  *         must then be `completed`). When both are set they must agree. The MintPageView is whatever
  *         `ViewRouter.pages(keccak256("mint"))` resolves to (it must not be the pre-cutover view; when the progress
  *         file records one they must agree). Then asserts (`_requireEndState`):
- *           - each V2 / Ratchet V2 Uniboost: owner OWNER, minter NFTMinterV2 (storage read), recipient lockable minter,
- *             streamer NudgeStreamerV2, split 50/50/50/100, hook codehash == DefaultDispatchHook (D11 guard 1),
- *             MultiPoolerV2 authorised on the three V2 and NOT on Ratchet V2, unpaused;
+ *           - each V2 Uniboost: owner OWNER, minter NFTMinterV2 (storage read), recipient lockable minter, streamer
+ *             NudgeStreamerV2, donationSplit 50, hook codehash == DefaultDispatchHook (D11 guard 1), MultiPoolerV2
+ *             authorised, unpaused;
+ *           - Ratchet V2, the RatchetTreasurySplit: the same owner, minter, recipient, streamer and hook, prime USDC,
+ *             unpaused, treasury == the pinned Safe and not OWNER, nudgeSplit == 60 (guard 4). A later retune (split
+ *             1-99) turns this red until the pinned constants in the cutover's CONFIG BLOCK are updated; a kill switch
+ *             (split 100 or treasury 0) keeps it red until the pinned values are restored on chain. The failure message
+ *             says which. Stray USDC on it only logs a WARN;
+ *           - the (lockable minter, USDC) stream is registered on NudgeStreamerV2 and USDC is whitelisted on the
+ *             lockable minter (without either, every index-11 mint reverts);
  *           - NFTMinterV2: configs 8-11 == those dispatchers, growth 2/2/2/1 bp, enabled, sane price; nextIndex 12;
  *             configs(1/2/3/7).disabled (D11 guard 2);
  *           - StepLockGate: accepts exactly 1,2,3,8,9,10,11 among 1..11; enabled; maxPriceSpreadBps / maxReservedSteps
@@ -26,13 +33,13 @@ import {ProtocolNftV2MainnetBase, IPNV2ViewRouter} from "./DeployMainnetProtocol
  *           - batch minters: Eye/Scx/Flx at 8/9/10, RatchetV2BatchNFTMinter at 11, all OWNER's, nudgeless, unpaused;
  *             RatchetV2BatchNFTMinter not on PauserV2;
  *           - ViewRouter mint page == new view, getData() has 63 fields and rows 8-11 read non-zero prices;
- *           - index-4 hook ratio <= lockable minter discountPercent (D11 guard 3); Ratchet V2 split 100 (guard 4);
+ *           - index-4 hook ratio <= lockable minter discountPercent (D11 guard 3);
  *           - OWNER holds no id 8..11.
  *         Also logs the V1 Uniboosts' unpooled USDC (D3: FLX V1's final pool is a separate `uniboost:multipool` run).
  */
 contract VerifyProtocolNftV2Mainnet is ProtocolNftV2MainnetBase {
     address[3] public verifiedV2;
-    address public verifiedRatchetV2;
+    address public verifiedRatchetSplitter;
     address public verifiedRatchetV2BatchMinter;
     address public verifiedMintPageView;
 
@@ -48,7 +55,7 @@ contract VerifyProtocolNftV2Mainnet is ProtocolNftV2MainnetBase {
         for (uint256 i; i < 3; i++) {
             v2[i] = _resolve(_v2Key(i));
         }
-        address r = _resolve(KEY_RATCHET_V2);
+        address r = _resolve(KEY_RATCHET_SPLIT);
         address rbm = _resolve(KEY_RATCHET_V2_BM);
         address view_ = IPNV2ViewRouter(VIEW_ROUTER).pages(MINT_PAGE);
         address recordedView = _progressAddr(KEY_MINT_PAGE_VIEW);
@@ -58,14 +65,14 @@ contract VerifyProtocolNftV2Mainnet is ProtocolNftV2MainnetBase {
 
         _requireEndState(v2, r, rbm, view_);
         verifiedV2 = v2;
-        verifiedRatchetV2 = r;
+        verifiedRatchetSplitter = r;
         verifiedRatchetV2BatchMinter = rbm;
         verifiedMintPageView = view_;
 
         console.log("UniboostEYEV2           :", v2[0]);
         console.log("UniboostSCXV2           :", v2[1]);
         console.log("UniboostFLXV2           :", v2[2]);
-        console.log("UniboostRatchetV2       :", r);
+        console.log("RatchetTreasurySplit    :", r);
         console.log("RatchetV2BatchNFTMinter :", rbm);
         console.log("MintPageView            :", view_);
         address[3] memory v1 = _v1();

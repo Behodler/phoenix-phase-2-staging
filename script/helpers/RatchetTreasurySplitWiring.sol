@@ -16,10 +16,11 @@ interface IRatchetSplitNudgeWhitelist {
 /// @title  RatchetTreasurySplitWiring  (story 157, epic ratchet-treasury-split)
 /// @notice The ONE implementation of the Ratchet V2 treasury-split swap on the mock chains, shared by DeployMocks
 ///         (anvil, Phase 11.24) and DeployMocksSepolia (Phase 11.24) and pinned by
-///         test/DeployMocksSepoliaProtocolNftV2Params.t.sol. It mirrors the mainnet swap
-///         `script/SwapRatchetV2TreasurySplitMainnet.s.sol` prepares for the human's broadcast. It runs AFTER Phase
-///         11.23 (protocol-nft-v2) left the stock Ratchet V2 Uniboost (`donationSplit = 100`) at NFTMinterV2 index
-///         11, and replaces it in place:
+///         test/DeployMocksSepoliaProtocolNftV2Params.t.sol. It ends in the mainnet layout, but
+///         takes another route: on mainnet `script/DeployMainnetProtocolNftV2.s.sol` registers the splitter at index 11
+///         directly (phStaging2:161) and no stock Ratchet V2 ever exists. Here the phase runs AFTER Phase 11.23
+///         (protocol-nft-v2) left the stock Ratchet V2 Uniboost (`donationSplit = 100`) at NFTMinterV2 index 11, and
+///         replaces it in place:
 ///           1. `snapshot`: index 11 is the stock Ratchet V2 (split 100, no pooler state needed), price / growth /
 ///              disabled recorded for the end-state comparison.
 ///           2. `requireStreamReady`: the (lockable, USDC) stream exists and USDC is whitelisted. `registerStream`
@@ -31,7 +32,7 @@ interface IRatchetSplitNudgeWhitelist {
 ///           4. `swap`: `NFTMinterV2.replaceDispatcher(11, splitter)`. Index 11 keeps its price, growth and disabled
 ///              flag; StepLockGate acceptance is per index, so it carries over, as do the Ratchet V2 batch minter and
 ///              the MintPageView row (both index-based).
-///           5. `requireEndState`: the checks the mainnet script and verifier also make (see there).
+///           5. `requireEndState`: the splitter checks the mainnet cutover and its verifier also make (see there).
 /// @dev    Internal functions, inlined into the caller: every `new` and every call is made by the calling contract
 ///         (the broadcasting deployer in a script), which must own NFTMinterV2 and becomes the splitter's owner. The
 ///         treasury must be a CONTRACT and never the owner. Nothing here sends a token to any owner EOA.
@@ -39,8 +40,9 @@ library RatchetTreasurySplitWiring {
     uint256 internal constant RATCHET_V2_INDEX = 11;
     /// @dev The stock Ratchet V2's split (protocol-nft-v2 D1): the whole mint to the nudge pot.
     uint256 internal constant STOCK_RATCHET_V2_SPLIT = 100;
-    /// @dev The mock chains' treasury split: 25% of each Ratchet V2 mint to the nudge pot, 75% to the treasury.
-    uint256 internal constant LOCAL_NUDGE_SPLIT = 25;
+    /// @dev The mock chains' treasury split, as on mainnet: 60% of each Ratchet V2 mint to the nudge pot, 40% to the
+    ///      treasury.
+    uint256 internal constant LOCAL_NUDGE_SPLIT = 60;
 
     struct Inputs {
         address owner; // the broadcasting deployer

@@ -10,6 +10,12 @@ were actually solved — parameter sourcing, slippage floors, preview/broadcast
 splits, ordering constraints — and that is directly useful when planning a new
 script.
 
+**One exception:** `SwapRatchetV2TreasurySplitMainnet.s.sol` and its verifier
+`VerifyRatchetV2TreasurySplitMainnet.s.sol` (story 157) were **never
+broadcast** and never will be. Story 161 made the protocol-nft-v2 cutover
+(`script/DeployMainnetProtocolNftV2.s.sol`) register the `RatchetTreasurySplit`
+at index 11 itself, so there is nothing left to swap.
+
 **They are excluded from compilation.** `foundry.toml` carries
 `skip = ["script/archives/**"]`. Most of them no longer compile: they are
 pinned to submodule interfaces that have since moved on, and repairing dead

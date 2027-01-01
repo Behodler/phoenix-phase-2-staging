@@ -76,8 +76,10 @@ export interface ContractAddresses {
   UniboostEYEV2: string;
   UniboostSCXV2: string;
   UniboostFLXV2: string;
+  // Stock Uniboost (donationSplit 100): local and Sepolia only. Zero on mainnet, never deployed there (story 161).
   UniboostRatchetV2: string;
   RatchetV2BatchNFTMinter: string;
+  // Ratchet V2's dispatcher at NFTMinterV2 index 11 (60% nudge pot / 40% treasury). Not RatchetV2BatchNFTMinter.
   RatchetTreasurySplit: string;
   BalancerLPMigrator: string;
 }

@@ -517,7 +517,7 @@ contract DeployMocksSepolia is Script {
     uint256 internal constant V1_PRE_DISABLE_MINTS = 3;
 
     // Story 157 (ratchet-treasury-split), Phase 11.24 (DeployMocks mirror): RatchetTreasurySplit replaces the stock
-    // Ratchet V2 at index 11, 25% pot / 75% to a mock treasury contract. No pauser, so EXPECTED_PAUSER_REGISTRANTS
+    // Ratchet V2 at index 11, 60% pot / 40% to a mock treasury contract. No pauser, so EXPECTED_PAUSER_REGISTRANTS
     // does not change.
     RatchetTreasurySplit public ratchetTreasurySplit;
     MockTreasurySafe public ratchetTreasury;
@@ -1606,7 +1606,7 @@ contract DeployMocksSepolia is Script {
 
         // ====== PHASE 11.24: ratchet-treasury-split (story 157, ports DeployMocks Phase 11.24) ======
         // After 11.23 (needs Ratchet V2 at index 11). Same `RatchetTreasurySplitWiring` sequence as anvil:
-        // snapshot, stream check, deploy + wire the splitter (25% pot / 75% mock treasury), replaceDispatcher(11).
+        // snapshot, stream check, deploy + wire the splitter (60% pot / 40% mock treasury), replaceDispatcher(11).
         _deployRatchetTreasurySplit(deployer);
 
         // Mark configurations as complete (gas tracking simplified to avoid stack depth issues)
@@ -2759,7 +2759,7 @@ contract DeployMocksSepolia is Script {
         uint256[] memory row = mintPageView.getData(deployer);
         require(row[57 + 5] == 11 && row[57 + 1] == snap.price, "story-157: MintPageView row 11");
 
-        console.log("  RatchetTreasurySplit (index 11, 25% pot / 75% treasury):", address(ratchetTreasurySplit));
+        console.log("  RatchetTreasurySplit (index 11, 60% pot / 40% treasury):", address(ratchetTreasurySplit));
         console.log("  mock treasury (MockTreasurySafe, owner = deployer):", address(ratchetTreasury));
     }
 
