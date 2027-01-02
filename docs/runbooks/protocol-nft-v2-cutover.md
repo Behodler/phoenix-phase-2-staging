@@ -309,7 +309,8 @@ call reverts while the treasury is 0.
    `UniboostRatchetV2` stays zero there too. The mainnet UI address swap is never a story. The UI work for the V2 rows
    (phlimbo-ui:116 and 117) is a **pre-broadcast** gate, see *Before you start*. The UI's Eye/Scx/Flx batch minters
    already mint V2 (same addresses, repointed); the Ratchet V2 row appears once its address is in the UI book. No hooks
-   publish is needed: the Uniboost and BatchNFTMinter ABIs are already published, and Ratchet V2 is minted through NFTMinterV2 or its batch minter, never by calling the splitter.
+   publish is needed: the Uniboost and BatchNFTMinter ABIs are already published, and Ratchet V2 is minted through
+   NFTMinterV2 or its batch minter, never by calling the splitter.
 
 4. **The step-lock verifier is now red for good (audit pps79q3).** `script/VerifyStepLockMainnet.s.sol` expects exactly 3
    accepted indices on StepLockGate, and this cutover makes it 7. Its npm key is already archived. Do not treat that red as

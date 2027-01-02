@@ -683,7 +683,8 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *
  *  V1 LP (D3): the LP each V1 Uniboost has pooled stays on that V1 dispatcher. It is never rescued here, and never to
  *  OWNER; it is recoverable later only contract-to-contract. Whatever USDC the V1 Uniboosts still hold unpooled
- *  (`V1_RESIDUAL|` in the verifier) is pooled by a separate human-run `uniboost:multipool` (story 155), documented in the runbook, NOT inside this script.
+ *  (`V1_RESIDUAL|` in the verifier) is pooled by a separate human-run `uniboost:multipool` (story 155), documented in
+ *  the runbook, NOT inside this script.
  *
  *  STREAMS (D5): `registerStream` is NEVER called (it resets the live stream window); preflight asserts the
  *  (lockable minter, USDC) stream exists and USDC is whitelisted on the lockable minter instead.
@@ -691,8 +692,8 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  PRICES (D2): see the CONFIG BLOCK in ProtocolNftV2MainnetBase (source and values).
  *
  *  NO FUNDS MOVE. OWNER's ETH (must not rise), USDC, WBTC, phUSD and every NFTMinterV2 id 0..11 balance are asserted
- *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`), in forge's local pass before signing. The treasury Safe's USDC is asserted unchanged over the
- *  whole run (here only, not in the shared verifier: real mints raise it).
+ *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`), in forge's local pass before signing. The treasury
+ *  Safe's USDC is asserted unchanged over the whole run (here only, not in the shared verifier: real mints raise it).
  *
  *  RESUMABLE. Every step is skipped when already done on-chain, so re-running the same key finishes a partial broadcast
  *  from any stopping point. Recorded CREATEs are adopted from the progress file, each after an identity check
