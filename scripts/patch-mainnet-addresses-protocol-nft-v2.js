@@ -10,7 +10,8 @@
  * SOURCE OF THE ADDRESSES
  *   server/deployments/progress.protocol-nft-v2.1.json, which must be `completed` (the confirm step), cross-checked
  *   against the CREATE receipts in broadcast/DeployMainnetProtocolNftV2.s.sol/1/run-latest.json when that file holds
- *   them (same address and contractName = fine; anything else = refuse). A resume-only run-latest is accepted.
+ *   them (same address and contractName = fine; anything else = refuse). A resume-only run-latest is accepted. A CREATE
+ *   whose receipt is missing from that file is looked up on chain, as in the confirmer (scripts/receipt-lookup.js).
  *
  * WHAT IT TOUCHES (by NAME, never by line number)
  *   server/deployments/mainnet-addresses.ts (hand-maintained; NEVER regenerated): FILLS ONLY the five zero
@@ -36,10 +37,13 @@
  * Exit codes:
  *   0 - Success (including the idempotent no-op)
  *   1 - mainnet-addresses.ts missing
- *   2 - progress missing / unparseable / wrong chain / not completed; run-latest failed CREATE
+ *   2 - progress missing / unparseable / wrong chain / not completed; run-latest CREATE failed, or has no receipt in the
+ *       file nor on chain
  *   3 - post-patch key-set no longer equals the ContractAddresses interface
  *   4 - address missing/zero/malformed, receipts disagree, key absent, COLLIDE, unexpected V1 key value
  *   5 - on-chain gate failed, or RPC_MAINNET unset
+ *   6 - a CREATE receipt is missing from run-latest.json and could not be looked up (RPC unset, unreachable, or an unusable
+ *       answer)
  */
 
 const fs = require('fs');
@@ -142,8 +146,12 @@ function loadProgress(file) {
     return out;
 }
 
+function rpcUrl() {
+    return process.env.RPC_MAINNET || process.env.MAINNET_RPC_URL;
+}
+
 function requireOnChain(addrs) {
-    const rpc = process.env.RPC_MAINNET || process.env.MAINNET_RPC_URL;
+    const rpc = rpcUrl();
     if (!rpc) fail(5, 'RPC_MAINNET unset - cannot run the on-chain gate (use --skip-chain-check only on scratch copies)');
     const call = (to, sig, ...args) => {
         try {
@@ -301,7 +309,8 @@ function run() {
     const addrs = {};
     for (const k of KEYS) addrs[k] = checksum(raw[k]);
     const runLatest = loadRunLatest(opts['run-latest']);
-    for (const k of KEYS) createFromRun(runLatest, CONTRACTS[k], addrs[k]); // refuses a failed / mismatched CREATE
+    const lookup = { rpcUrl: rpcUrl() };
+    for (const k of KEYS) createFromRun(runLatest, CONTRACTS[k], addrs[k], lookup); // refuses a failed / mismatched CREATE
     if (opts.chainCheck) requireOnChain(addrs);
     else console.log('  on-chain gate SKIPPED (--skip-chain-check: scratch copies only)');
     patchBook(opts, addrs);

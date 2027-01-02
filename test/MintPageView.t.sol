@@ -134,7 +134,7 @@ contract MintPageViewTest is Test {
 
     function testGetNamesReturnsCorrectCount() public view {
         string[] memory names = view_.getNames();
-        assertEq(names.length, 63, "Should return 63 field names (39 original + 4 V2 rows x 6)");
+        assertEq(names.length, 73, "Should return 73 field names (39 original + 4 V2 rows x 6 + 10 flags)");
     }
 
     function testGetNamesReturnsCorrectFieldNames() public view {
@@ -196,7 +196,7 @@ contract MintPageViewTest is Test {
 
     function testGetDataReturnsCorrectCount() public view {
         uint256[] memory data = view_.getData(user);
-        assertEq(data.length, 63, "Should return 63 data values (39 original + 4 V2 rows x 6)");
+        assertEq(data.length, 73, "Should return 73 data values (39 original + 4 V2 rows x 6 + 10 flags)");
     }
 
     function testGetDataWithZeroBalancesAndAllowances() public view {
@@ -466,7 +466,7 @@ contract MintPageViewTest is Test {
         usdc.approve(address(nftMinter), 77 ether);
 
         uint256[] memory data = view_.getData(user);
-        for (uint256 k = V2_FIRST_OFFSET; k < 63; k++) {
+        for (uint256 k = V2_FIRST_OFFSET; k < 73; k++) {
             assertEq(data[k], 0, "unregistered V2 row field must be zero");
         }
         // The V1 USDC ratchet row still sees the funding, proving the setup is live.
@@ -508,8 +508,8 @@ contract MintPageViewTest is Test {
         assertEq(data[39 + 5], 8, "EYE V2 index filled");
         assertEq(data[45 + 1], 12 ether, "SCX V2 price filled");
         assertEq(data[45 + 5], 9, "SCX V2 index filled");
-        for (uint256 k = 51; k < 63; k++) {
-            assertEq(data[k], 0, "FLX V2 / Ratchet V2 rows still zero");
+        for (uint256 k = 51; k < 73; k++) {
+            assertEq(data[k], 0, "FLX V2 / Ratchet V2 rows still zero, and no row disabled");
         }
     }
 
@@ -547,5 +547,64 @@ contract MintPageViewTest is Test {
         assertEq(after_[30], 60 ether, "Ratchet allowance at 30");
         assertEq(after_[31], 7 ether, "Ratchet price at 31");
         assertEq(after_[35], 7, "Ratchet idx at 35");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Story 162 (audit pps75l12): one `disabled` flag per row appended at offsets 63-72.
+    // Offsets 0-62 must not change in name, order or value, for a disabled row either.
+    // ---------------------------------------------------------------------------------------
+
+    uint256 internal constant DISABLED_OFFSET = 63;
+    /// @dev The NFTMinterV2 index of each row, in row order (V1 rows, then V2 rows).
+    uint256[10] internal ROW_INDICES = [uint256(1), 2, 3, 4, 5, 7, 8, 9, 10, 11];
+
+    function testGetNames_DisabledFlagsAppendedInRowOrder() public view {
+        string[] memory names = view_.getNames();
+        string[10] memory want = [
+            "EYE-disabled",
+            "SCX-disabled",
+            "Flax-disabled",
+            "USDS-disabled",
+            "WBTC-disabled",
+            "Ratchet-disabled",
+            "EYEV2-disabled",
+            "SCXV2-disabled",
+            "FlaxV2-disabled",
+            "RatchetV2-disabled"
+        ];
+        for (uint256 r = 0; r < 10; r++) {
+            assertEq(names[DISABLED_OFFSET + r], want[r], "disabled flag name/order");
+        }
+        assertEq(names[62], "RatchetV2-dispatcherIndex", "the flags follow the last V2 row");
+    }
+
+    /// @dev Disabling one index sets that row's flag and nothing else, for every row. In particular the disabled row keeps
+    ///      its price and dispatcherIndex: V1 holders' staking and Step Lock UI read them.
+    function testGetData_DisabledFlag_isTheOnlyFieldThatMoves() public {
+        _registerV2Rows();
+        usdc.mint(user, 321 ether);
+        vm.prank(user);
+        usdc.approve(address(nftMinter), 55 ether);
+        uint256[] memory enabled = view_.getData(user);
+        for (uint256 r = 0; r < 10; r++) {
+            assertEq(enabled[DISABLED_OFFSET + r], 0, "every row enabled");
+        }
+        for (uint256 r = 0; r < 10; r++) {
+            nftMinter.setDispatcherDisabled(ROW_INDICES[r], true);
+            uint256[] memory data = view_.getData(user);
+            for (uint256 k = 0; k < data.length; k++) {
+                assertEq(data[k], k == DISABLED_OFFSET + r ? 1 : enabled[k], "only the row's own flag moves");
+            }
+            nftMinter.setDispatcherDisabled(ROW_INDICES[r], false);
+        }
+    }
+
+    /// @dev An unregistered row reads 0 in the flag AND in dispatcherIndex: the flag alone does not mean "mintable".
+    function testGetData_DisabledFlag_unregisteredRowReadsZero() public view {
+        uint256[] memory data = view_.getData(user);
+        for (uint256 r = 0; r < 4; r++) {
+            assertEq(data[DISABLED_OFFSET + 6 + r], 0, "unregistered: flag 0");
+            assertEq(data[V2_OFFSETS[r] + 5], 0, "unregistered: dispatcherIndex 0");
+        }
     }
 }

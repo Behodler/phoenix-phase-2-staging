@@ -90,7 +90,7 @@ interface IPNV2Metadata {
     function setMetadata(string calldata name_, string calldata image_, string calldata description_) external;
 }
 
-/// @dev What the preflight reads to prove the treasury is a multi-signature Safe (phStaging2:161).
+/// @dev What the preflight and the verifier read to prove the treasury is a multi-signature Safe (phStaging2:161).
 interface IPNV2Safe {
     function getThreshold() external view returns (uint256);
     function isOwner(address owner) external view returns (bool);
@@ -145,7 +145,7 @@ abstract contract ProtocolNftV2MainnetBase is Script {
     /// @dev The MintPageView `ViewRouter.pages(keccak256("mint"))` resolves to before the cutover (story 069/153
     ///      predecessor; no book key since story 078). Read at block 26,663,926.
     address internal constant OLD_MINT_PAGE_VIEW = 0x9b3ec09C14ec49FE2AC0981cDf43f3a2f69f8FB7;
-    /// @dev The live view's constructor immutables, re-used verbatim by the new (story-153) view. Each is read off
+    /// @dev The live view's constructor immutables, re-used verbatim by the new view. Each is read off
     ///      OLD_MINT_PAGE_VIEW at block 26,663,926 and re-asserted against it in preflight.
     address internal constant BURN_RECORDER = 0x2A2c4186C906d3b347c86882ad4Bd1f2bE05579F;
     address internal constant EYE = 0x155ff1A85F440EE0A382eA949f24CE4E0b751c65;
@@ -419,6 +419,32 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         );
     }
 
+    /// @notice A positive check of what the treasury IS: a Safe that needs at least two signatures, that OWNER cannot
+    ///         sign for, and that can receive USDC. Shared by the preflight and the verifier (`stage` prefixes the message).
+    function _requireTreasurySafe(string memory stage) internal view {
+        require(TREASURY_SAFE.code.length > 0, string.concat(stage, ": TREASURY_SAFE has no code (not a deployed Safe)"));
+        (bool ok, uint256 threshold) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.getThreshold, ()));
+        require(ok, string.concat(stage, ": TREASURY_SAFE does not answer getThreshold() (not a Safe)"));
+        require(threshold >= 2, string.concat(stage, ": TREASURY_SAFE threshold < 2 (one signer could empty it)"));
+        uint256 ownerSigns;
+        (ok, ownerSigns) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.isOwner, (OWNER)));
+        require(ok, string.concat(stage, ": TREASURY_SAFE does not answer isOwner() (not a Safe)"));
+        require(ownerSigns == 0, string.concat(stage, ": OWNER is a signer of TREASURY_SAFE"));
+        require(
+            !IPNV2Blacklist(USDC).isBlacklisted(TREASURY_SAFE),
+            string.concat(stage, ": TREASURY_SAFE is blacklisted by USDC (every index-11 mint would revert)")
+        );
+        console.log("TREASURY|Safe / threshold:", TREASURY_SAFE, threshold);
+    }
+
+    /// @dev One returned word, or ok = false when the call fails or returns less (so the caller can say why).
+    function _readWord(address target, bytes memory data) internal view returns (bool ok, uint256 word) {
+        bytes memory ret;
+        (ok, ret) = target.staticcall(data);
+        ok = ok && ret.length >= 32;
+        if (ok) word = abi.decode(ret, (uint256));
+    }
+
     // ------------------------------------------------------------------ end state (shared with the verifier)
 
     /// @notice The full post-cutover state, including the D11 inflation guards. Reverts with the first violation.
@@ -497,7 +523,9 @@ abstract contract ProtocolNftV2MainnetBase is Script {
             "end state: RatchetV2BatchNFTMinter is registered with PauserV2"
         );
 
-        // 6. ViewRouter "mint" -> the new view; rows 8-11 (offsets 39/45/51/57, price at +1) read non-zero prices.
+        // 6. ViewRouter "mint" -> the new view; rows 8-11 (offsets 39/45/51/57, price at +1) read non-zero prices; the
+        //    disabled flags (offsets 63-72, one per row) show V1 EYE/SCX/FLX/Ratchet closed and rows 8-11 open. The flags
+        //    of indices 4 and 5 (66, 67) are not this cutover's business.
         require(view_ != address(0) && view_.code.length > 0, "end state: MintPageView has no code");
         require(view_ != OLD_MINT_PAGE_VIEW, "end state: MintPageView is still the pre-cutover view");
         require(IPNV2ViewRouter(VIEW_ROUTER).pages(MINT_PAGE) == view_, "end state: ViewRouter mint page != new view");
@@ -505,12 +533,17 @@ abstract contract ProtocolNftV2MainnetBase is Script {
         // Probe with an address that holds USDC, so row 11's balance field proves the row resolves the splitter's
         // primeToken() to USDC.
         uint256[] memory data = IPNV2MintPageView(view_).getData(NUDGE_STREAMER_V2);
-        require(data.length == 63, "end state: MintPageView.getData length != 63");
+        require(data.length == 73, "end state: MintPageView.getData length != 73");
         for (uint256 k; k < 4; k++) {
             uint256 off = 39 + 6 * k;
             require(data[off + 1] > 0, "end state: MintPageView row 8-11 price is zero");
             require(data[off + 5] == EYE_V2_INDEX + k, "end state: MintPageView row 8-11 index mismatch");
+            require(data[69 + k] == 0, "end state: MintPageView shows a V2 row (8-11) as disabled");
         }
+        require(
+            data[63] == 1 && data[64] == 1 && data[65] == 1 && data[68] == 1,
+            "end state: MintPageView does not show V1 rows 1/2/3/7 as disabled"
+        );
         require(
             data[57 + 3] == IERC20(USDC).balanceOf(NUDGE_STREAMER_V2),
             "end state: MintPageView row 11 does not read the splitter's prime token (USDC)"
@@ -632,7 +665,7 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *     a NEW nudgeless `BatchNFTMinter` for Ratchet V2 (`RatchetV2BatchNFTMinter`, index 11; story 154 Decision 3:
  *     repointing the old nudge-40 RatchetBatchNFTMinter is not provably safe). The old RatchetBatchNFTMinter (index 7)
  *     is left untouched.
- *  7. Deploy the story-153 `MintPageView` (rows 8-11) with the live view's constructor arguments, then
+ *  7. Deploy the new `MintPageView` (rows 8-11, disabled flags) with the live view's constructor arguments, then
  *     `ViewRouter.setPage(keccak256("mint"), view)`.
  *  8. `setDispatcherDisabled(1/2/3, true)` LAST among the mint-affecting steps: 8-11 are mintable, accepted on the
  *     gate, and the UI's batch minters already point at them before V1 closes, so there is never a window with no
@@ -649,8 +682,8 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  call is made.
  *
  *  V1 LP (D3): the LP each V1 Uniboost has pooled stays on that V1 dispatcher. It is never rescued here, and never to
- *  OWNER; it is recoverable later only contract-to-contract. FLX V1's final unpooled 11.157 USDC is pooled by a
- *  separate human-run `uniboost:multipool` (story 155), documented in the runbook, NOT inside this script.
+ *  OWNER; it is recoverable later only contract-to-contract. Whatever USDC the V1 Uniboosts still hold unpooled
+ *  (`V1_RESIDUAL|` in the verifier) is pooled by a separate human-run `uniboost:multipool` (story 155), documented in the runbook, NOT inside this script.
  *
  *  STREAMS (D5): `registerStream` is NEVER called (it resets the live stream window); preflight asserts the
  *  (lockable minter, USDC) stream exists and USDC is whitelisted on the lockable minter instead.
@@ -658,15 +691,20 @@ abstract contract ProtocolNftV2MainnetBase is Script {
  *  PRICES (D2): see the CONFIG BLOCK in ProtocolNftV2MainnetBase (source and values).
  *
  *  NO FUNDS MOVE. OWNER's ETH (must not rise), USDC, WBTC, phUSD and every NFTMinterV2 id 0..11 balance are asserted
- *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`). The treasury Safe's USDC is asserted unchanged over the
+ *  EXACTLY unchanged after EVERY transaction (`_begin`/`_end`), in forge's local pass before signing. The treasury Safe's USDC is asserted unchanged over the
  *  whole run (here only, not in the shared verifier: real mints raise it).
  *
- *  IDEMPOTENT / RESUMABLE. Every step is skipped when already done on-chain. Recorded CREATEs are adopted from the
- *  progress file; a book entry with no progress record is refused (double deployment). A broadcast refuses to start
- *  while OWNER has any transaction in flight (`_requireNothingInFlight`). With nothing in flight, a recorded CREATE
- *  with no code never landed: it is ignored and redeployed, and the next progress write replaces its entry
- *  (`_recordedLanded` lists the cases still refused). So re-running the same key finishes a partial broadcast from
- *  any stopping point, and the progress file is never edited or deleted by hand (phStaging2:159).
+ *  RESUMABLE. Every step is skipped when already done on-chain, so re-running the same key finishes a partial broadcast
+ *  from any stopping point. Recorded CREATEs are adopted from the progress file, each after an identity check
+ *  (`_isOurs`); a book entry with no progress record is refused (double deployment). A broadcast refuses to start while
+ *  OWNER has any transaction in flight (`_requireNothingInFlight`). With nothing in flight, a recorded CREATE with no
+ *  code, or whose address another contract took, never landed: it is ignored and redeployed, and the next progress write
+ *  replaces its entry (`_recordedLanded` lists the cases still refused). The progress file is never edited or deleted by
+ *  hand (phStaging2:159, 162). A resume RE-APPLIES every setter whose live value differs from the plan, so it prints all
+ *  the transactions it is about to send (`RESUME_TX|`). Resume from the commit that was broadcast.
+ *
+ *  A RE-RUN OF A FINISHED CUTOVER SENDS NOTHING AND WRITES NOTHING (`_finished`, phStaging2:162): it must not undo a kill
+ *  switch or a retune. It only checks the end state, so it reverts, by design, while the live state differs from the plan.
  *
  *  PROGRESS: `server/deployments/progress.protocol-nft-v2.1.json`, written ONLY under PROTOCOL_NFT_V2_BROADCAST=true
  *  (the :broadcast key), in forge's LOCAL pass, before anything is signed: each PLANNED CREATE's address + nonce
@@ -681,8 +719,8 @@ abstract contract ProtocolNftV2MainnetBase is Script {
 contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     /// @dev Gas budget of a fresh run: 43 txs (6 CREATEs: 3 Uniboosts and the RatchetTreasurySplit, each also creating its
     ///      DefaultDispatchHook, the batch minter and the view; 37 calls). Measured on the fork test at block 26,663,926
-    ///      (story 161): ~21.1M including harness overhead, `test/ProtocolNftV2.fork.t.sol::test_fork_gasBudget`; 25M
-    ///      leaves ~18% headroom, and `_requiredOwnerEth` adds a further 20% (0.009 ETH at 0.3 gwei).
+    ///      (story 162): ~21.4M including harness overhead, `test/ProtocolNftV2.fork.t.sol::test_fork_gasBudget`; 25M
+    ///      leaves ~17% headroom, and `_requiredOwnerEth` adds a further 20% (0.009 ETH at 0.3 gwei).
     uint256 internal constant CUTOVER_GAS_BUDGET = 25_000_000;
     uint256 internal constant PREVIEW_DEFAULT_GAS_PRICE_WEI = 300_000_000;
 
@@ -698,6 +736,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     uint256 public txCount;
     uint256 public ownerInvariantChecks;
     uint256 public deployedThisRun;
+    uint256 public adoptedCount;
 
     bool internal isPreview;
     string internal currentStep;
@@ -740,6 +779,11 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         // Every broadcast, not only a resume with a codeless entry: a pending CALL must stop a re-run too.
         if (!isPreview) _requireNothingInFlight();
         _adoptFromProgress();
+        // Before the preflight and the budget: a finished cutover must not fail on messages about a broadcast.
+        if (_finished()) {
+            _checkFinished();
+            return;
+        }
         _preflight();
         _snapshotOwnerBalances();
         safeUsdcBefore = IERC20(USDC).balanceOf(TREASURY_SAFE);
@@ -754,30 +798,86 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         _step7_mintPageView();
         _step8_disableV1();
 
-        _requireEndState(
-            [address(v2[0]), address(v2[1]), address(v2[2])],
-            address(ratchetSplitter),
-            address(ratchetV2BatchMinter),
-            address(mintPageView)
-        );
+        if (adoptedCount > 0) _printResumeList();
+        _requireRecordedEndState();
         _assertOwnerBalancesUnchanged("final");
         _assertSafeUsdcUnchanged();
         if (!isPreview) _writeProgress();
 
+        _logAddresses();
+        console.log("Transactions sent (or simulated):", txCount);
+        console.log("OWNER invariant checks:", ownerInvariantChecks);
+        if (isPreview) {
+            console.log(
+                "PREVIEW: nothing broadcast, progress file NOT written (preview CREATE addresses are fork-local)."
+            );
+        }
+    }
+
+    function _logAddresses() internal view {
         console.log("UniboostEYEV2           :", address(v2[0]));
         console.log("UniboostSCXV2           :", address(v2[1]));
         console.log("UniboostFLXV2           :", address(v2[2]));
         console.log("RatchetTreasurySplit    :", address(ratchetSplitter));
         console.log("RatchetV2BatchNFTMinter :", address(ratchetV2BatchMinter));
         console.log("MintPageView (new)      :", address(mintPageView));
-        console.log("Transactions sent (or simulated):", txCount);
-        console.log("OWNER invariant checks:", ownerInvariantChecks);
-        if (txCount == 0) console.log("Nothing to do: cutover complete, no transaction sent (idempotent).");
-        if (isPreview) {
-            console.log(
-                "PREVIEW: nothing broadcast, progress file NOT written (preview CREATE addresses are fork-local)."
-            );
+    }
+
+    function _requireRecordedEndState() internal view {
+        _requireEndState(
+            [address(v2[0]), address(v2[1]), address(v2[2])],
+            address(ratchetSplitter),
+            address(ratchetV2BatchMinter),
+            address(mintPageView)
+        );
+    }
+
+    // =====================================================================
+    // Re-run of a finished cutover (phStaging2:162, audit pps79l1)
+    // =====================================================================
+
+    /// @notice Whether there is nothing left to send. The setters would otherwise be re-sent wherever the owner has used a
+    ///         kill switch or retuned since. Read from the confirmer's status and the chain only: `configSteps` and `stage`
+    ///         are the plan, so they say "complete" for a broadcast that stopped after its first transaction.
+    function _finished() internal view returns (bool) {
+        return BroadcastResumeGuard.finished(
+            keccak256(bytes(_progressString(".deploymentStatus"))) == keccak256("completed"), _completeOnChain()
+        );
+    }
+
+    /// @dev V1 is disabled last, so it marks completion. An adopted address is non-zero only after its identity check.
+    function _completeOnChain() internal view returns (bool) {
+        for (uint256 i; i < 3; i++) {
+            if (address(v2[i]) == address(0) || !_disabled(EYE_V1_INDEX + i)) return false;
         }
+        return address(ratchetSplitter) != address(0) && address(ratchetV2BatchMinter) != address(0)
+            && address(mintPageView) != address(0)
+            && IPNV2NFTMinter(NFT_MINTER).nextIndex() == NEXT_INDEX_AFTER;
+    }
+
+    /// @dev Sends nothing and leaves the progress file alone: only the confirmer sets `completed`.
+    function _checkFinished() internal view {
+        console.log("\n=== The cutover is already complete: NO TRANSACTION WILL BE SENT ===");
+        console.log("Checking the end state. If this reverts, nothing is broken and nothing was sent: the live state");
+        console.log("differs from the plan, e.g. a kill switch is on or the owner retuned a value since.");
+        _requireRecordedEndState();
+        _logAddresses();
+        console.log("Nothing to do: the end state holds, no transaction sent, progress file not written.");
+    }
+
+    /// @notice A resume re-applies every setter whose live value differs from the plan, so the human must see the list. A
+    ///         fresh run prints none.
+    function _printResumeList() internal {
+        console.log("\n=== THIS IS A RESUME: THE TRANSACTIONS ABOUT TO BE SENT ===");
+        console.log("Any setter listed here OVERWRITES a value the owner changed since the first run. Read the list.");
+        for (uint256 i; i < stepsSent.length; i++) {
+            _logResumeStep(stepsSent[i]);
+        }
+    }
+
+    /// @dev `virtual` so a test can read the list.
+    function _logResumeStep(string memory step) internal virtual {
+        console.log(string.concat("RESUME_TX|", step));
     }
 
     // =====================================================================
@@ -794,7 +894,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         mintPageView = MintPageView(_adopt(KEY_MINT_PAGE_VIEW, false));
     }
 
-    /// @dev A recorded CREATE is adopted when it has code, and ignored (address 0, so its step redeploys it) when it never
+    /// @dev A recorded CREATE is adopted when it is on-chain, and ignored (address 0, so its step redeploys it) when it never
     ///      landed. A book entry with no progress record is refused.
     function _adopt(string memory key, bool booked_) internal returns (address recorded) {
         recorded = _progressAddr(key);
@@ -804,12 +904,8 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
                 booked == address(0) || booked == recorded,
                 string.concat("address book ", key, " != progress file ", key)
             );
-            if (!_recordedLanded(key, recorded, booked != address(0))) {
-                console.log(
-                    string.concat("IGNORED|", key, " (recorded but never landed, will be redeployed)"), recorded
-                );
-                return address(0);
-            }
+            if (!_recordedLanded(key, recorded, booked != address(0))) return address(0);
+            adoptedCount++;
             console.log(string.concat("ADOPTED|", key), recorded);
         } else {
             require(
@@ -822,11 +918,15 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
     }
 
     /// @notice Whether a recorded CREATE is on-chain. The progress file lists PLANNED CREATEs, so one with no code was
-    ///         never sent, or its nonce was consumed without creating it, provided OWNER has nothing in flight. Refused
-    ///         even then: an entry that was live before (in the book, or confirmed), and one this script did not write
-    ///         (no create nonce, or an address that nonce does not give).
+    ///         never sent, or its nonce was consumed without creating it, provided OWNER has nothing in flight. One whose
+    ///         address holds ANOTHER contract never landed either: an unrelated OWNER deployment took its nonce (audit
+    ///         pps79l2). Refused even then: an entry that was live before (in the book, or confirmed), and one this script
+    ///         did not write (no create nonce, or an address that nonce does not give).
     function _recordedLanded(string memory key, address recorded, bool booked) internal returns (bool) {
-        if (recorded.code.length > 0) return true;
+        bool hasCode = recorded.code.length > 0;
+        BroadcastResumeGuard.Occupant o = BroadcastResumeGuard.occupant(hasCode, hasCode && _isOurs(key, recorded));
+        if (o == BroadcastResumeGuard.Occupant.Ours) return true;
+        bool foreign = o == BroadcastResumeGuard.Occupant.Foreign;
         _requireNothingInFlight();
 
         string memory path = string.concat(".contracts.", key);
@@ -839,25 +939,78 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             recorded,
             hasNonce ? vm.computeCreateAddress(OWNER, _progressUint(noncePath)) : address(0)
         );
-        if (c == BroadcastResumeGuard.Codeless.NeverLanded) return false;
-
-        string memory why;
-        if (c == BroadcastResumeGuard.Codeless.Booked) {
-            why =
-                "the address book already holds it, so it was live. Refusing a double deployment: retry, or use another RPC.";
-        } else if (c == BroadcastResumeGuard.Codeless.Confirmed) {
-            why =
-            "the confirmer saw it live (deployed = true). Refusing a double deployment: retry, or use another RPC.";
-        } else if (c == BroadcastResumeGuard.Codeless.NoCreateNonce) {
-            why = "it has no createNonce, which this script always writes. Restore the file as the script wrote it.";
-        } else {
-            why = "its address is not the one OWNER's createNonce gives. Restore the file as the script wrote it.";
+        if (c != BroadcastResumeGuard.Codeless.NeverLanded) {
+            revert(
+                string.concat(
+                    "Progress names a ",
+                    key,
+                    foreign ? " at an address that holds ANOTHER contract, and " : " with NO CODE, but ",
+                    _whyNotRedeployed(c, foreign),
+                    " Do NOT delete the progress file."
+                )
+            );
         }
-        revert(string.concat("Progress names a ", key, " with NO CODE, but ", why, " Do NOT delete the progress file."));
+        console.log(
+            foreign
+                ? string.concat("FOREIGN|", key, " (another contract took the recorded address, will be redeployed)")
+                : string.concat("IGNORED|", key, " (recorded but never landed, will be redeployed)"),
+            recorded
+        );
+        return false;
+    }
+
+    function _whyNotRedeployed(BroadcastResumeGuard.Codeless c, bool foreign) internal pure returns (string memory) {
+        // Code that is there is no RPC fault. Our own contract can look foreign only to another build of this script.
+        string memory advice = foreign
+            ? " Refusing a double deployment: resume from the commit that deployed it, or stop and investigate."
+            : " Refusing a double deployment: retry, or use another RPC.";
+        if (c == BroadcastResumeGuard.Codeless.Booked) {
+            return string.concat("the address book already holds it, so it was live.", advice);
+        }
+        if (c == BroadcastResumeGuard.Codeless.Confirmed) {
+            return string.concat("the confirmer saw it live (deployed = true).", advice);
+        }
+        if (c == BroadcastResumeGuard.Codeless.NoCreateNonce) {
+            return "it has no createNonce, which this script always writes. Restore the file as the script wrote it.";
+        }
+        return "its address is not the one OWNER's createNonce gives. Restore the file as the script wrote it.";
+    }
+
+    /// @notice Whether `a` is the contract this cutover deploys under `key`. Only what cannot change after deployment
+    ///         counts. `owner()` proves nothing (an `InvoicePaymentHelper` from the same Ledger has the same owner), and if a
+    ///         changed value meant "foreign" the script would deploy a second copy of our own contract. Wrong owners and a
+    ///         wrong splitter prime are refused by the preflight instead. Low-level reads: a typed getter on a foreign
+    ///         contract reverts with no message.
+    function _isOurs(string memory key, address a) internal view returns (bool) {
+        bytes32 k = keccak256(bytes(key));
+        for (uint256 i; i < 3; i++) {
+            if (k != keccak256(bytes(_v2Key(i)))) continue;
+            Uniboost src = Uniboost(_v1()[i]);
+            return _answers(a, "primeToken()", src.primeToken()) && _answers(a, "router()", src.router())
+                && _answers(a, "targetToken()", src.targetToken()); // tells the three apart
+        }
+        if (k == keccak256(bytes(KEY_RATCHET_SPLIT))) {
+            (bool prime,) = _readWord(a, abi.encodeWithSignature("primeToken()"));
+            (bool treasury,) = _readWord(a, abi.encodeWithSignature("treasury()"));
+            (bool split,) = _readWord(a, abi.encodeWithSignature("nudgeSplit()"));
+            return prime && treasury && split;
+        }
+        // No immutables, so the runtime code of this build is the deployed code.
+        if (k == keccak256(bytes(KEY_RATCHET_V2_BM))) return a.codehash == keccak256(type(BatchNFTMinter).runtimeCode);
+        return _answers(a, "nftMinter()", NFT_MINTER) && _answers(a, "burnRecorder()", BURN_RECORDER)
+            && _answers(a, "eye()", EYE) && _answers(a, "scx()", SCX) && _answers(a, "flax()", FLAX)
+            && _answers(a, "usds()", USDS) && _answers(a, "wbtc()", WBTC) && _answers(a, "usdc()", USDC);
+    }
+
+    /// @dev `target` answers `getter` with exactly the address `want`.
+    function _answers(address target, string memory getter, address want) internal view returns (bool) {
+        (bool ok, uint256 word) = _readWord(target, abi.encodeWithSignature(getter));
+        return ok && word == uint256(uint160(want));
     }
 
     /// @notice Refuse unless OWNER's pending nonce equals the FORK's nonce (not an RPC "latest" count: see
-    ///         BroadcastResumeGuard). A broadcast checks on every run; a preview only when a recorded entry has no code.
+    ///         BroadcastResumeGuard). A broadcast checks on every run; a preview only when a recorded entry has no
+    ///         code or holds another contract.
     function _requireNothingInFlight() internal {
         if (nothingInFlight) return;
         uint256 confirmed = vm.getNonce(OWNER);
@@ -972,7 +1125,7 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
         _requireStreamReady("preflight");
 
         // phStaging2:161: 40% of every index-11 mint goes here.
-        _requireTreasurySafe();
+        _requireTreasurySafe("preflight");
 
         // D7: gate enabled, parameters as read, accepting exactly 1/2/3 among 1..11 (8..11 only if a resume did it).
         IPNV2Gate g = IPNV2Gate(STEP_LOCK_GATE);
@@ -1047,32 +1200,6 @@ contract DeployMainnetProtocolNftV2 is ProtocolNftV2MainnetBase {
             !IPNV2PauserV2(PAUSER_V2).isRegistered(RATCHET_BATCH_MINTER), "preflight: RatchetBatchNFTMinter on PauserV2"
         );
         console.log("Preflight OK: book == pins; V1/gate/stream/treasury/batch minters/view in the expected state");
-    }
-
-    /// @notice A positive check of what the treasury IS: a Safe that needs at least two signatures, that OWNER cannot
-    ///         sign for, and that can receive USDC.
-    function _requireTreasurySafe() internal view {
-        require(TREASURY_SAFE.code.length > 0, "preflight: TREASURY_SAFE has no code (not a deployed Safe)");
-        (bool ok, uint256 threshold) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.getThreshold, ()));
-        require(ok, "preflight: TREASURY_SAFE does not answer getThreshold() (not a Safe)");
-        require(threshold >= 2, "preflight: TREASURY_SAFE threshold < 2 (one signer could empty it)");
-        uint256 ownerSigns;
-        (ok, ownerSigns) = _readWord(TREASURY_SAFE, abi.encodeCall(IPNV2Safe.isOwner, (OWNER)));
-        require(ok, "preflight: TREASURY_SAFE does not answer isOwner() (not a Safe)");
-        require(ownerSigns == 0, "preflight: OWNER is a signer of TREASURY_SAFE");
-        require(
-            !IPNV2Blacklist(USDC).isBlacklisted(TREASURY_SAFE),
-            "preflight: TREASURY_SAFE is blacklisted by USDC (every index-11 mint would revert)"
-        );
-        console.log("TREASURY|Safe / threshold:", TREASURY_SAFE, threshold);
-    }
-
-    /// @dev One returned word, or ok = false when the call fails or returns less (so the caller can say why).
-    function _readWord(address target, bytes memory data) internal view returns (bool ok, uint256 word) {
-        bytes memory ret;
-        (ok, ret) = target.staticcall(data);
-        ok = ok && ret.length >= 32;
-        if (ok) word = abi.decode(ret, (uint256));
     }
 
     // =====================================================================

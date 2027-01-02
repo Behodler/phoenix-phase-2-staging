@@ -43,6 +43,21 @@ contract BroadcastResumeGuardTest is Test {
         assertEq(Guard.codeless(k, d, n, r, e) == Guard.Codeless.NeverLanded, clean);
     }
 
+    function test_occupant() public pure {
+        assertTrue(Guard.occupant(false, false) == Guard.Occupant.NoCode);
+        assertTrue(Guard.occupant(false, true) == Guard.Occupant.NoCode, "no code is never ours");
+        assertTrue(Guard.occupant(true, true) == Guard.Occupant.Ours);
+        assertTrue(Guard.occupant(true, false) == Guard.Occupant.Foreign);
+    }
+
+    /// @dev Either source is enough: after a crash before the confirmer, only the chain knows.
+    function test_finished() public pure {
+        assertFalse(Guard.finished(false, false));
+        assertTrue(Guard.finished(true, false));
+        assertTrue(Guard.finished(false, true));
+        assertTrue(Guard.finished(true, true));
+    }
+
     function test_quantity_minimalBigEndian() public pure {
         assertEq(Guard.quantity(hex"0842"), 2114);
         assertEq(Guard.quantity(hex"07"), 7);
