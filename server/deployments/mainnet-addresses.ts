@@ -210,7 +210,7 @@ export const mainnetAddresses: ContractAddresses = {
   // The BPT has no key: read it from BalancerLPMigrator.pool().
   BalancerLPMigrator: "0x94f69b2eB445A8a74400FF3282d861CA0341cBd0",
   // Story 125/129: NFTBonfire (lib/yield-claim-nft) burns one claim NFT for the accrued antimatter pot
-  // (10 AM/day, capped at 100 AM). Deployed + wired by DeployNFTBonfireMainnet (story 129), registered
+  // (20 AM/day since 2027-01-02, was 10; capped at 100 AM). Deployed + wired by DeployNFTBonfireMainnet (story 129), registered
   // with PauserV2, and patched from progress.nft-bonfire.1.json.
   NFTBonfire: "0xE5983721f009AB57d464e611C9A06B148cEC3Acc",
   GatherWBTC: "0xfd3775f2ccfb94b532b34b2b683e210ba4449880",
