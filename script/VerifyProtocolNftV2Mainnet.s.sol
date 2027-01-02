@@ -32,10 +32,13 @@ import {ProtocolNftV2MainnetBase, IPNV2ViewRouter} from "./DeployMainnetProtocol
  *             / relockCooldownHours unchanged;
  *           - batch minters: Eye/Scx/Flx at 8/9/10, RatchetV2BatchNFTMinter at 11, all OWNER's, nudgeless, unpaused;
  *             RatchetV2BatchNFTMinter not on PauserV2;
- *           - ViewRouter mint page == new view, getData() has 63 fields and rows 8-11 read non-zero prices;
+ *           - ViewRouter mint page == new view, getData() has 73 fields, rows 8-11 read non-zero prices, and the
+ *             disabled flags (offsets 63-72) show 1/2/3/7 as disabled and 8-11 as not;
  *           - index-4 hook ratio <= lockable minter discountPercent (D11 guard 3);
  *           - OWNER holds no id 8..11.
- *         Also logs the V1 Uniboosts' unpooled USDC (D3: FLX V1's final pool is a separate `uniboost:multipool` run).
+ *         And (`_requireTreasurySafe`, the preflight's own check): the pinned treasury is still a Safe with a threshold of at
+ *         least 2, OWNER is not a signer, and USDC has not blacklisted it (which would make every index-11 mint revert).
+ *         Also logs the V1 Uniboosts' unpooled USDC (D3: the final V1 pool is a separate `uniboost:multipool` run).
  */
 contract VerifyProtocolNftV2Mainnet is ProtocolNftV2MainnetBase {
     address[3] public verifiedV2;
@@ -64,6 +67,7 @@ contract VerifyProtocolNftV2Mainnet is ProtocolNftV2MainnetBase {
         }
 
         _requireEndState(v2, r, rbm, view_);
+        _requireTreasurySafe("verify");
         verifiedV2 = v2;
         verifiedRatchetSplitter = r;
         verifiedRatchetV2BatchMinter = rbm;

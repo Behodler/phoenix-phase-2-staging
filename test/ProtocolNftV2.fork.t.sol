@@ -12,6 +12,7 @@ import {VerifyProtocolNftV2Mainnet} from "../script/VerifyProtocolNftV2Mainnet.s
 import {ForkBook} from "./helpers/ForkBook.sol";
 import {MockSafe} from "./helpers/MockSafe.sol";
 import {MockTreasurySafe} from "../src/mocks/MockTreasurySafe.sol";
+import {InvoicePaymentHelper} from "../src/periphery/InvoicePaymentHelper.sol";
 
 /// @dev The cutover with its I/O seams pinned: preview (OWNER prank), a scratch progress file, OWNER's ETH read from
 ///      the fork (vm.rpc would read the live chain, not the fork block), and an optional book override. Story 158: the
@@ -37,6 +38,7 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
     uint256 internal pendingNonce;
     bool internal creditSafeAfterTx;
     uint256 internal resetSplitAfterTx;
+    string[] internal listed;
 
     function setProgressPath(string memory p) external {
         progressPath = p;
@@ -90,12 +92,26 @@ contract ProtocolNftV2Harness is DeployMainnetProtocolNftV2 {
         resetSplitAfterTx = n;
     }
 
+    /// @dev The transactions a resume printed before sending them.
+    function resumeList() external view returns (string[] memory) {
+        return listed;
+    }
+
+    function isOurs(string memory key, address a) external view returns (bool) {
+        return _isOurs(key, a);
+    }
+
     function preflight() external {
         _preflight();
     }
 
     function requireTreasuryConfig(address treasury, uint256 nudgeSplit) external pure {
         _requireTreasuryConfig(treasury, nudgeSplit);
+    }
+
+    function _logResumeStep(string memory step) internal override {
+        listed.push(step);
+        super._logResumeStep(step);
     }
 
     function _progressFile() internal view override returns (string memory) {
@@ -194,6 +210,12 @@ interface IFGate {
     function enabled() external view returns (bool);
     function acceptedIndex(uint256) external view returns (bool);
     function acceptedIndices() external view returns (uint256[] memory);
+    function setAcceptedIndex(uint256 index, bool accepted) external;
+}
+
+interface IFRouter {
+    function pages(bytes32 page) external view returns (address);
+    function setPage(bytes32 page, address impl) external;
 }
 
 interface IFStreamer {
@@ -209,6 +231,8 @@ interface IFLockable {
 
 interface IFBlacklist {
     function isBlacklisted(address account) external view returns (bool);
+    function blacklister() external view returns (address);
+    function blacklist(address account) external;
 }
 
 interface IFHook {
@@ -1310,6 +1334,449 @@ contract ProtocolNftV2ForkTest is Test {
         }
         assertEq(vm.parseJsonString(json, ".deploymentStatus"), "pending");
         assertEq(vm.parseJsonString(json, ".stage"), "complete");
+    }
+
+    // ------------------------------------------------------------------ re-run, foreign contracts, Safe (story 162)
+
+    string constant STANDS = "the owner's change stands";
+    string constant NO_POOLER = "end state: UniboostEYEV2 does not authorise MultiPoolerV2";
+
+    function _scratch162(string memory name) internal pure returns (string memory) {
+        return string.concat("server/deployments/progress.protocol-nft-v2.forktest-162-", name, ".json");
+    }
+
+    /// @dev Everything landed but the confirmer never ran: all six entries `deployed: false`, status `pending`.
+    function _finishedButPending(string memory name) internal returns (Plan memory p, string memory path) {
+        p = _plan();
+        _stopAfter(p, TXS);
+        path = _scratch162(name);
+        vm.writeFile(path, _plannedProgress(p));
+    }
+
+    /// @dev The file after the confirmer ran.
+    function _completedProgress(Plan memory p) internal pure returns (string memory) {
+        string memory entries;
+        string[6] memory keys = _keys();
+        for (uint256 i; i < 6; i++) {
+            entries = string.concat(entries, i == 0 ? "" : ",", _entry(keys[i], p.at[i], p.nonces[i]));
+        }
+        return string.concat('{"chainId":1,"deploymentStatus":"completed","configSteps":[],"contracts":{', entries, "}}");
+    }
+
+    /// @notice Finished, `pending`, nothing changed: no transaction, and the progress file is not touched although writes
+    ///         are enabled. Only the confirmer sets `completed`.
+    function test_fork_rerun_finishedButPending_sendsNothing_writesNothing() public {
+        (, string memory path) = _finishedButPending("noop");
+        string memory before = vm.readFile(path);
+        ProtocolNftV2Harness h = _resume(path);
+        h.setRehearsal(true);
+        h.run();
+        string memory afterRun = vm.readFile(path);
+        vm.removeFile(path);
+        assertEq(h.txCount(), 0, "nothing to send");
+        assertEq(h.deployedThisRun(), 0);
+        assertEq(afterRun, before, "the progress file is byte-for-byte unchanged");
+    }
+
+    /// @notice The audit's case (pps79l1): four runbook kill switches and a retune, then one re-run. It used to send 8 txs
+    ///         that undid all of them.
+    function test_fork_rerun_finished_keepsKillSwitchesAndRetune() public {
+        (Plan memory p, string memory path) = _finishedButPending("killswitches");
+        address eyeV2 = p.at[0];
+        address scxV2 = p.at[1];
+        bytes32 mint = keccak256("mint");
+        vm.startPrank(OWNER);
+        for (uint256 i = 8; i <= 11; i++) {
+            IFGate(GATE).setAcceptedIndex(i, false); // Stop V2 locking
+        }
+        BatchNFTMinter(EYE_BM).setDispatcherIndex(1); // Batch minters
+        IFRouter(VIEW_ROUTER).setPage(mint, OLD_VIEW); // Mint page
+        Uniboost(eyeV2).setAuthorizedPooler(MPV2, false); // Pooling
+        Uniboost(scxV2).setDonationSplit(20); // a retune
+        vm.stopPrank();
+
+        ProtocolNftV2Harness h = _resume(path);
+        vm.expectCall(GATE, abi.encodeWithSelector(IFGate.setAcceptedIndex.selector), 0);
+        vm.expectCall(EYE_BM, abi.encodeWithSelector(BatchNFTMinter.setDispatcherIndex.selector), 0);
+        vm.expectCall(VIEW_ROUTER, abi.encodeWithSelector(IFRouter.setPage.selector), 0);
+        vm.expectCall(eyeV2, abi.encodeWithSelector(Uniboost.setAuthorizedPooler.selector), 0);
+        vm.expectCall(scxV2, abi.encodeWithSelector(Uniboost.setDonationSplit.selector), 0);
+        vm.expectRevert(bytes(NO_POOLER));
+        h.run();
+        vm.removeFile(path);
+
+        for (uint256 i = 8; i <= 11; i++) {
+            assertFalse(IFGate(GATE).acceptedIndex(i), STANDS);
+        }
+        assertEq(BatchNFTMinter(EYE_BM).dispatcherIndex(), 1, STANDS);
+        assertEq(IFRouter(VIEW_ROUTER).pages(mint), OLD_VIEW, STANDS);
+        assertTrue(Uniboost(eyeV2).poolerAuthVersion(MPV2) != Uniboost(eyeV2).authVersion(), STANDS);
+        assertEq(Uniboost(scxV2).donationSplit(), 20, STANDS);
+    }
+
+    /// @notice A disabled V2 index is reported by the end state, not by step 4.
+    function test_fork_rerun_finished_disabledIndex_refusedAtEndState() public {
+        (, string memory path) = _finishedButPending("disabled8");
+        vm.prank(OWNER);
+        IFNFTMinter(NFT_MINTER).setDispatcherDisabled(8, true);
+        ProtocolNftV2Harness h = _resume(path);
+        vm.expectRevert(bytes("end state: UniboostEYEV2 index is disabled"));
+        h.run();
+        vm.removeFile(path);
+    }
+
+    /// @notice A `completed` file engages the gate by itself, here with V1 SCX re-enabled, so the chain alone says "not
+    ///         finished". The pooler is off too: not one setter is sent.
+    function test_fork_rerun_completedFile_refusedAtEndState_sendsNothing() public {
+        Plan memory p = _plan();
+        _stopAfter(p, TXS);
+        string memory path = _scratch162("completed");
+        vm.writeFile(path, _completedProgress(p));
+        vm.startPrank(OWNER);
+        Uniboost(p.at[0]).setAuthorizedPooler(MPV2, false);
+        IFNFTMinter(NFT_MINTER).setDispatcherDisabled(2, false);
+        vm.stopPrank();
+        ProtocolNftV2Harness h = _resume(path);
+        vm.expectCall(p.at[0], abi.encodeWithSelector(Uniboost.setAuthorizedPooler.selector), 0);
+        vm.expectCall(NFT_MINTER, abi.encodeWithSelector(IFNFTMinter.setDispatcherDisabled.selector), 0);
+        vm.expectRevert(bytes(NO_POOLER));
+        h.run();
+        vm.removeFile(path);
+    }
+
+    /// @notice A finished cutover is not stopped by messages about a broadcast it will not make: OWNER has no ETH for the gas
+    ///         budget, and the owner has retuned a V1 Uniboost, which only the preflight looks at.
+    function test_fork_rerun_finished_ignoresPreflightAndBudget() public {
+        (, string memory path) = _finishedButPending("nobudget");
+        vm.deal(OWNER, 0);
+        vm.prank(OWNER);
+        Uniboost(EYE).setDonationSplit(40);
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 0);
+    }
+
+    /// @notice The gate reads neither `stage` nor `configSteps`: the local pass writes `complete` and all 43 steps before it
+    ///         signs anything. Reading them would bring back the dead end of audit pps76l1.
+    function test_fork_rerun_gateIgnoresStageAndConfigSteps() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 8);
+        string memory path = _scratch162("stage");
+        vm.writeFile(
+            path,
+            vm.replace(
+                _plannedProgress(p),
+                '"configSteps":[]',
+                '"stage":"complete","configSteps":["8.setDispatcherDisabled(1,true)","8.setDispatcherDisabled(2,true)","8.setDispatcherDisabled(3,true)"]'
+            )
+        );
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), TXS - 8);
+    }
+
+    /// @notice A preview of a finished cutover stops at the gate too.
+    function test_fork_rerun_finished_previewSendsNothing() public {
+        (, string memory path) = _finishedButPending("previewdone");
+        vm.prank(OWNER);
+        Uniboost(EYE).setDonationSplit(40); // the preflight would refuse
+        ProtocolNftV2Harness h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 0);
+        assertEq(h.resumeList().length, 0, "no list: nothing is about to be sent");
+    }
+
+    /// @notice A partial resume still re-applies a setter the owner changed, so every tx it is about to send is listed.
+    function test_fork_resume_afterOwnerChanges_listsEveryTx() public {
+        Plan memory p = _plan();
+        _stopAfter(p, 40); // the three V1 disables remain
+        vm.startPrank(OWNER);
+        Uniboost(p.at[0]).setAuthorizedPooler(MPV2, false);
+        Uniboost(p.at[1]).setDonationSplit(20);
+        vm.stopPrank();
+        string memory path = _scratch162("list");
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run();
+        vm.removeFile(path);
+        assertEq(h.txCount(), 5);
+        string[] memory list = h.resumeList();
+        assertEq(list.length, 5, "every tx is listed");
+        assertEq(list[0], "2.UniboostSCXV2.setDonationSplit(50)");
+        assertEq(list[1], "3.UniboostEYEV2.setAuthorizedPooler(MultiPoolerV2,true)");
+        assertEq(list[2], "8.setDispatcherDisabled(1,true)");
+        assertEq(list[3], "8.setDispatcherDisabled(2,true)");
+        assertEq(list[4], "8.setDispatcherDisabled(3,true)");
+    }
+
+    function test_fork_freshRun_printsNoResumeList() public {
+        s.run();
+        assertEq(s.txCount(), TXS);
+        assertEq(s.resumeList().length, 0);
+    }
+
+    // ---- another contract at a recorded address (pps79l2)
+
+    /// @dev What `pay-invoice-from-lp` deploys from the same Ledger. `owner()` is OWNER, so an owner check would adopt it.
+    function _deployInvoiceHelper() internal returns (address a) {
+        uint256 nonce = vm.getNonce(OWNER);
+        vm.prank(OWNER);
+        a = address(
+            new InvoicePaymentHelper(
+                OWNER,
+                0x0b96b8ab66d40ba3C7501aa8C28Cdc37688F6F7f,
+                0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD,
+                PHUSD,
+                0xA188EEC8F81263234dA3622A406892F3D630f98c,
+                0x56997ea45091CBc01DB8a09E60DEDB8b3706a3D2,
+                address(0xC0117AC7),
+                1e18,
+                1e6
+            )
+        );
+        vm.setNonce(OWNER, uint64(nonce + 1));
+        assertEq(InvoicePaymentHelper(a).owner(), OWNER, "owner() says nothing about identity");
+    }
+
+    /// @dev The broadcast stopped after `sent` txs, and the next planned tx was CREATE number `slot`. An invoice payment took
+    ///      its nonce, and so its address. The resume must send everything that is left, and adopt only what is ours.
+    function _expectForeignIsReplaced(uint256 slot, uint256 sent) internal {
+        Plan memory p = _plan();
+        _stopAfter(p, sent);
+        address foreign = _deployInvoiceHelper();
+        assertEq(foreign, p.at[slot], "the invoice helper sits at the recorded address");
+        bytes32 code = foreign.codehash;
+        string memory path = _scratch162(string.concat("foreign", vm.toString(slot)));
+        vm.writeFile(path, _plannedProgress(p));
+        ProtocolNftV2Harness h = _resume(path);
+        h.run(); // ends with _requireEndState
+        vm.removeFile(path);
+        assertEq(h.txCount(), TXS - sent, "exactly the unsent txs");
+        assertEq(h.deployedThisRun(), 6 - slot, "the foreign entry and every later CREATE");
+        address[6] memory a = _created(h);
+        for (uint256 i; i < 6; i++) {
+            if (i < slot) assertEq(a[i], p.at[i], "ours is adopted");
+            else assertTrue(a[i] != foreign && a[i].code.length > 0, "redeployed elsewhere");
+        }
+        assertEq(foreign.codehash, code);
+    }
+
+    function test_fork_foreignCreate_atUniboost_sendsAll43() public {
+        _expectForeignIsReplaced(0, 0);
+    }
+
+    function test_fork_foreignCreate_atSplitter_sends28() public {
+        _expectForeignIsReplaced(3, 15);
+    }
+
+    function test_fork_foreignCreate_atBatchMinter_sends8() public {
+        _expectForeignIsReplaced(4, 35);
+    }
+
+    function test_fork_foreignCreate_atMintPageView_sends5() public {
+        _expectForeignIsReplaced(5, 38);
+    }
+
+    /// @notice Each contract the cutover deploys is ours under its own key and under no other.
+    function test_fork_identity_eachContractMatchesOnlyItsOwnKey() public {
+        Plan memory p = _plan();
+        _stopAfter(p, TXS);
+        string[6] memory keys = _keys();
+        for (uint256 i; i < 6; i++) {
+            for (uint256 j; j < 6; j++) {
+                assertEq(s.isOurs(keys[i], p.at[j]), i == j, string.concat(keys[i], " vs ", keys[j]));
+            }
+        }
+    }
+
+    /// @notice Nothing the owner can change after deployment makes one of our contracts look foreign.
+    function test_fork_identity_survivesOwnerChanges() public {
+        Plan memory p = _plan();
+        _stopAfter(p, TXS);
+        string[6] memory keys = _keys();
+        address v1Hook = address(Uniboost(EYE).hook());
+        for (uint256 i; i < 5; i++) {
+            _ownerCalls(p.at[i], abi.encodeWithSignature("transferOwnership(address)", makeAddr("newOwner")));
+        }
+        vm.startPrank(makeAddr("newOwner"));
+        (bool ok,) = p.at[0].call(abi.encodeWithSignature("setHook(address)", v1Hook));
+        assertTrue(ok, "setHook");
+        RatchetTreasurySplit(p.at[3]).setTreasury(address(0));
+        BatchNFTMinter(p.at[4]).setDispatcherIndex(1);
+        vm.stopPrank();
+        for (uint256 i; i < 6; i++) {
+            assertTrue(s.isOurs(keys[i], p.at[i]), keys[i]);
+        }
+    }
+
+    /// @dev A foreign contract recorded as SCX V2: refused with `reason`.
+    function _expectForeignRefused(string memory name, string memory entry, string memory book, string memory reason)
+        internal
+    {
+        string memory path = _scratch162(name);
+        vm.writeFile(path, _progressWith(entry));
+        ProtocolNftV2Harness h = _resume(path);
+        if (bytes(book).length > 0) h.setBook(book);
+        vm.expectRevert(
+            bytes(
+                string.concat(
+                    "Progress names a UniboostSCXV2 at an address that holds ANOTHER contract, and ",
+                    reason,
+                    " Do NOT delete the progress file."
+                )
+            )
+        );
+        h.run();
+        vm.removeFile(path);
+    }
+
+    string constant OTHER_BUILD =
+        " Refusing a double deployment: resume from the commit that deployed it, or stop and investigate.";
+
+    function test_fork_foreignEntry_withBookKey_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        address a = _deployInvoiceHelper();
+        _expectForeignRefused(
+            "fbooked",
+            _plannedEntry("UniboostSCXV2", a, n),
+            ForkBook.force(ForkBook.beforeProtocolNftV2(ForkBook.real()), "UniboostSCXV2", a),
+            string.concat("the address book already holds it, so it was live.", OTHER_BUILD)
+        );
+    }
+
+    function test_fork_foreignEntry_confirmedDeployed_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        _expectForeignRefused(
+            "fdeployed",
+            _entry("UniboostSCXV2", _deployInvoiceHelper(), n),
+            "",
+            string.concat("the confirmer saw it live (deployed = true).", OTHER_BUILD)
+        );
+    }
+
+    function test_fork_foreignEntry_withoutCreateNonce_refuses() public {
+        string memory a = vm.toString(_deployInvoiceHelper());
+        _expectForeignRefused(
+            "fnononce",
+            string.concat('"UniboostSCXV2":{"address":"', a, '","deployed":false}'),
+            "",
+            "it has no createNonce, which this script always writes. Restore the file as the script wrote it."
+        );
+    }
+
+    function test_fork_foreignEntry_addressNotFromItsNonce_refuses() public {
+        uint256 n = vm.getNonce(OWNER);
+        _expectForeignRefused(
+            "fmismatch",
+            _plannedEntry("UniboostSCXV2", _deployInvoiceHelper(), n + 1),
+            "",
+            "its address is not the one OWNER's createNonce gives. Restore the file as the script wrote it."
+        );
+    }
+
+    /// @dev Every entry has code, so only the identity check makes the PREVIEW look at the nonce.
+    function test_fork_foreignEntry_pendingNonceAhead_refusesInBothModes() public {
+        uint256 n = vm.getNonce(OWNER);
+        string memory path = _scratch162("fahead");
+        vm.writeFile(path, _progressWith(_plannedEntry("UniboostSCXV2", _deployInvoiceHelper(), n)));
+        ProtocolNftV2Harness h = _resume(path);
+        h.setPendingNonce(n + 2);
+        _expectInFlight(n + 1, n + 2);
+        h.run();
+
+        h = new ProtocolNftV2Harness();
+        h.setProgressPath(path);
+        h.setPendingNonce(n + 2);
+        _expectInFlight(n + 1, n + 2);
+        h.run();
+        vm.removeFile(path);
+    }
+
+    /// @dev Our own contract with a wrong owner is refused. Were the owner part of the identity, a second copy would be
+    ///      deployed instead.
+    function _expectOwnWithWrongOwnerRefused(string memory key, address a, uint256 nonce) internal {
+        string memory path = _scratch162(string.concat("owner", key));
+        vm.writeFile(path, _progressWith(_plannedEntry(key, a, nonce)));
+        ProtocolNftV2Harness h = _resume(path);
+        vm.expectRevert(bytes(string.concat("preflight: adopted ", key, " owner != OWNER")));
+        h.run();
+        vm.removeFile(path);
+    }
+
+    function test_fork_ownContract_wrongOwner_refusedNotRedeployed() public {
+        address other = makeAddr("anotherOwner");
+        Uniboost src = Uniboost(FLX);
+        address[5] memory args = [src.primeToken(), src.router(), src.targetPool(), src.targetToken(), other];
+        uint256 n = vm.getNonce(OWNER);
+        vm.prank(OWNER);
+        address u = address(new Uniboost(args[0], args[1], args[2], args[3], args[4]));
+        _expectOwnWithWrongOwnerRefused("UniboostFLXV2", u, n);
+
+        n = vm.getNonce(OWNER);
+        vm.prank(OWNER);
+        address bm = address(new BatchNFTMinter(other));
+        _expectOwnWithWrongOwnerRefused("RatchetV2BatchNFTMinter", bm, n);
+    }
+
+    // ---- the verifier checks the treasury Safe (pps79q1)
+
+    /// @notice Index 11 cannot be minted while USDC blacklists the Safe, so the verifier must not be green.
+    function test_fork_verifier_failsOnBlacklistedSafe() public {
+        s.run();
+        vm.prank(IFBlacklist(USDC).blacklister());
+        IFBlacklist(USDC).blacklist(SAFE);
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.expectRevert(bytes("verify: TREASURY_SAFE is blacklisted by USDC (every index-11 mint would revert)"));
+        v.run();
+    }
+
+    function test_fork_verifier_failsOnSafeThresholdOne() public {
+        s.run();
+        MockSafe(SAFE).setThreshold(1);
+        VerifyProtocolNftV2Harness v = _verifier();
+        vm.expectRevert(bytes("verify: TREASURY_SAFE threshold < 2 (one signer could empty it)"));
+        v.run();
+    }
+
+    // ---- the mint page view's disabled flags (pps75l12)
+
+    function test_fork_mintPageView_disabledFlags_afterCutover() public {
+        s.run();
+        uint256[] memory data = s.mintPageView().getData(STREAMER);
+        assertEq(data.length, 73);
+        for (uint256 k; k < 3; k++) {
+            assertEq(data[63 + k], 1, "V1 EYE / SCX / FLX disabled");
+            assertGt(data[6 * k + 1], 0, "the disabled row keeps its price");
+            assertEq(data[6 * k + 5], k + 1, "and its dispatcherIndex");
+            assertEq(data[69 + k], 0, "V2 EYE / SCX / FLX enabled");
+        }
+        assertEq(data[68], 1, "Ratchet V1 disabled");
+        assertEq(data[72], 0, "Ratchet V2 enabled");
+    }
+
+    /// @notice A flag that misreports any of the eight rows this cutover opens or closes turns the verifier red; the flags of
+    ///         indices 4 and 5 are not its business.
+    function test_fork_verifier_failsOnWrongDisabledFlag() public {
+        s.run();
+        address page = address(s.mintPageView());
+        uint256[] memory data = s.mintPageView().getData(STREAMER);
+        bytes memory call_ = abi.encodeWithSignature("getData(address)", STREAMER);
+        for (uint256 k = 63; k < 73; k++) {
+            data[k] = 1 - data[k];
+            vm.mockCall(page, call_, abi.encode(data));
+            VerifyProtocolNftV2Harness v = _verifier();
+            if (k >= 69) {
+                vm.expectRevert(bytes("end state: MintPageView shows a V2 row (8-11) as disabled"));
+            } else if (k != 66 && k != 67) {
+                vm.expectRevert(bytes("end state: MintPageView does not show V1 rows 1/2/3/7 as disabled"));
+            }
+            v.run();
+            data[k] = 1 - data[k];
+        }
     }
 
     /// @dev Measured gas of a fresh run stays under the script's CUTOVER_GAS_BUDGET (25,000,000).

@@ -2,8 +2,9 @@
 pragma solidity ^0.8.20;
 
 /**
- * @title BroadcastResumeGuard  (phStaging2:159, audit pps76l1)
- * @notice Decides what a resumed cutover may do with CREATEs its progress file records but the chain does not have.
+ * @title BroadcastResumeGuard  (phStaging2:159, audit pps76l1; phStaging2:162, audits pps79l1 and pps79l2)
+ * @notice Decides what a resumed cutover may do with CREATEs its progress file records but the chain does not have, or
+ *         has something else in place of; and whether the cutover is finished, so that a re-run must send nothing.
  *
  *         Under `--skip-simulation` forge runs the whole script locally before it signs anything, so the progress file
  *         lists every PLANNED CREATE. If the broadcast stops partway, some recorded addresses have no code because
@@ -31,13 +32,37 @@ library BroadcastResumeGuard {
         AddressMismatch // not the sender's CREATE at the recorded nonce
     }
 
+    enum Occupant {
+        NoCode, // nothing there: classify with `codeless`
+        Ours, // the contract this cutover deploys under that key: adopt it
+        Foreign // another contract took the address: our CREATE never landed, so `codeless` decides here too
+    }
+
     function nonces(uint256 pending, uint256 confirmed) internal pure returns (Nonces) {
         if (pending > confirmed) return Nonces.InFlight;
         if (pending < confirmed) return Nonces.RpcLagging;
         return Nonces.Clear;
     }
 
-    /// @notice Classify a recorded CREATE that has no code. Only meaningful once `nonces` is `Clear`.
+    /// @notice What a recorded address holds.
+    /// @param identified It answers as the contract the key names. Judge by what cannot change (immutables, codehash): a
+    ///        changed owner or setting must not make our own contract look foreign, or it would be deployed twice.
+    function occupant(bool hasCode, bool identified) internal pure returns (Occupant) {
+        if (!hasCode) return Occupant.NoCode;
+        return identified ? Occupant.Ours : Occupant.Foreign;
+    }
+
+    /// @notice Whether the cutover is finished. Either input is enough: when everything landed but the confirmer has not
+    ///         run, the file still says `pending`, and that is when an operator re-runs.
+    /// @param markedCompleted The confirmer set the progress file to `completed`.
+    /// @param completeOnChain The chain shows the cutover's LAST step done, with every recorded contract ours. Never
+    ///        derive it from the file's list of steps: that is the plan, not what landed.
+    function finished(bool markedCompleted, bool completeOnChain) internal pure returns (bool) {
+        return markedCompleted || completeOnChain;
+    }
+
+    /// @notice Classify a recorded CREATE that is not on-chain: no code, or `Foreign`. Only meaningful once `nonces` is
+    ///         `Clear`.
     /// @param booked The address book holds a non-zero address for it.
     /// @param confirmed Its `deployed` flag is true.
     /// @param hasCreateNonce The entry records a create nonce.

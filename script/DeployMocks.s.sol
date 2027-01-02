@@ -2623,12 +2623,12 @@ contract DeployMocks is Script {
             _deployNudgelessBatchMinter(address(uniboostRatchetV2), "RatchetV2BatchNFTMinter", deployer);
         ProtocolNftV2LocalWiring.checkRatchetV2BatchMinter(ratchetV2BatchNFTMinter, nftMinterV2);
 
-        // 9. The routed mint page is the story-153 view and reads the new rows.
+        // 9. The routed mint page is the story-162 view and reads the new rows.
         require(
             address(viewRouter.pages(keccak256("mint"))) == address(mintPageView), "story-154: mint page is not MintPageView"
         );
         uint256[] memory row = mintPageView.getData(deployer);
-        require(row.length == 63, "story-154: MintPageView is not the story-153 (63-field) view");
+        require(row.length == 73, "story-154: MintPageView is not the story-162 (73-field) view");
         require(row[39 + 5] == 8 && row[45 + 5] == 9 && row[51 + 5] == 10 && row[57 + 5] == 11, "story-154: view rows");
         require(row[57 + 1] == ratchetPrice, "story-154: MintPageView Ratchet V2 price");
 

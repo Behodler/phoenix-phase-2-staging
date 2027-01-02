@@ -51,6 +51,8 @@ function scratchDir() {
  * A stub `cast`: `to-check-sum-address` echoes its argument; `code` answers STUB_CODE (default 0x60); `call` answers
  * from the happy end state unless overridden: STUB_NUDGE_SPLIT, STUB_TREASURY, STUB_PRIME (the RatchetTreasurySplit),
  * STUB_V1_DISABLED (configs(1/2/3).disabled), STUB_SCX_INDEX (dispatcherToIndex(SCX V2)), STUB_BM_REGISTERED.
+ * `rpc eth_getTransactionReceipt` prints STUB_RECEIPT (default `null`, as the real one does for an unknown hash), or fails
+ * and prints the URL with STUB_RPC_DOWN; it appends its arguments to STUB_LOG.
  * A Uniboost-only view on the splitter FAILS, as it would on chain: the patcher must never make that call.
  */
 function castStub() {
@@ -61,6 +63,12 @@ function castStub() {
 case "$1" in
   to-check-sum-address) echo "$2"; exit 0 ;;
   code) echo "\${STUB_CODE:-0x60}"; exit 0 ;;
+  rpc)
+    [ -n "$STUB_LOG" ] && echo "$*" >> "$STUB_LOG"
+    if [ "$2" != "eth_getTransactionReceipt" ]; then echo "unexpected cast $*" >&2; exit 1; fi
+    if [ -z "$ETH_RPC_URL" ]; then echo "no ETH_RPC_URL" >&2; exit 1; fi
+    if [ -n "$STUB_RPC_DOWN" ]; then echo "error sending request for url ($ETH_RPC_URL)" >&2; exit 1; fi
+    echo "\${STUB_RECEIPT:-null}"; exit 0 ;;
   call)
     to="$2"; sig="$3"; arg="$4"
     case "$sig" in
@@ -224,6 +232,144 @@ test('confirm: no live code yet refuses (exit 5); a resume with no run-latest co
     progress = writeProgress('pending');
     r = runNode(CONFIRM, ['--progress', progress, '--run-latest', NO_RUN, '--code-stub', '1']);
     assert.equal(r.status, 0, r.stderr);
+});
+
+// ---------------- receipts missing from run-latest.json (story 162, audit pps79l3) ----------------
+
+const SECRET_RPC = 'http://rpc.example/secret-key';
+
+/** The full run with the receipt of `hash` dropped, as when forge stops before saving it. */
+function runWithoutReceipt(hash) {
+    const file = fullRun();
+    const run = JSON.parse(fs.readFileSync(file, 'utf8'));
+    run.receipts = run.receipts.filter((r) => r.transactionHash !== hash);
+    fs.writeFileSync(file, JSON.stringify(run));
+    return file;
+}
+
+function receipt(hash, status = '0x1', contractAddress = null) {
+    return JSON.stringify({ transactionHash: hash, status, contractAddress });
+}
+
+function confirmWithout(hash, extra = {}) {
+    const progress = writeProgress('pending');
+    const r = runNode(CONFIRM, ['--progress', progress, '--run-latest', runWithoutReceipt(hash), '--code-stub', '1'], {
+        RPC_MAINNET: SECRET_RPC,
+        ...extra,
+    });
+    return { ...r, deploymentStatus: JSON.parse(fs.readFileSync(progress, 'utf8')).deploymentStatus };
+}
+
+function patchWithout(hash, extra = {}) {
+    const run = runWithoutReceipt(hash);
+    return runNode(
+        PATCH,
+        ['--addresses', scratchBook(), '--progress', writeProgress(), '--run-latest', run, '--no-backup', '--skip-chain-check'],
+        { MAINNET_RPC_URL: SECRET_RPC, ...extra }
+    );
+}
+
+test('receipt lookup: a missing CALL receipt found on chain confirms, and prints the manual ledger command', () => {
+    const r = confirmWithout('0xa2', { STUB_RECEIPT: receipt('0xa2') });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.deploymentStatus, 'completed');
+    assert.match(r.stdout, /0xa2.*from the chain/);
+    assert.match(
+        r.stdout,
+        /npm run ledger:record -- --tx 0xa2 --note "protocol-nft-v2 cutover, receipt missing from run-latest\.json"/
+    );
+});
+
+test('receipt lookup: a missing CREATE receipt found on chain passes the confirmer and the patcher', () => {
+    const found = { STUB_RECEIPT: receipt('0xc3', '0x1', ADDR.RatchetTreasurySplit.toLowerCase()) };
+    const c = confirmWithout('0xc3', found);
+    assert.equal(c.status, 0, c.stderr);
+    assert.equal(c.deploymentStatus, 'completed');
+    assert.match(c.stdout, /ledger:record -- --tx 0xc3/);
+    const p = patchWithout('0xc3', found);
+    assert.equal(p.status, 0, p.stderr);
+    assert.match(p.stdout, /0xc3.*from the chain/);
+});
+
+test('receipt lookup: a CREATE receipt at another address refuses (exit 4)', () => {
+    for (const at of [ADDR.UniboostEYEV2, null]) {
+        const found = { STUB_RECEIPT: receipt('0xc3', '0x1', at) };
+        const c = confirmWithout('0xc3', found);
+        assert.equal(c.status, 4, c.stderr);
+        assert.equal(c.deploymentStatus, 'pending');
+        assert.equal(patchWithout('0xc3', found).status, 4);
+    }
+});
+
+test('receipt lookup: a reverted transaction refuses (exit 2)', () => {
+    const call = confirmWithout('0xa2', { STUB_RECEIPT: receipt('0xa2', '0x0') });
+    assert.equal(call.status, 2);
+    assert.equal(call.deploymentStatus, 'pending');
+    assert.equal(confirmWithout('0xc3', { STUB_RECEIPT: receipt('0xc3', '0x0') }).status, 2);
+    assert.equal(patchWithout('0xc3', { STUB_RECEIPT: receipt('0xc3', '0x0') }).status, 2);
+});
+
+test('receipt lookup: no receipt on chain, or no hash in the file, refuses (exit 2) and points to the runbook', () => {
+    for (const hash of ['0xa2', '0xc3']) {
+        const r = confirmWithout(hash);
+        assert.equal(r.status, 2, r.stderr);
+        assert.match(r.stderr, /replaced/);
+        assert.match(r.stderr, /docs\/runbooks\/protocol-nft-v2-cutover\.md/);
+        assert.equal(r.deploymentStatus, 'pending');
+    }
+    assert.equal(patchWithout('0xc3').status, 2);
+
+    for (const tx of [{ transactionType: 'CALL' }, { transactionType: 'CALL', hash: null }]) {
+        // A receipt without a hash must not be taken for it.
+        const run = writeRunLatest([tx], [{ status: '0x1' }]);
+        const r = runNode(CONFIRM, ['--progress', writeProgress('pending'), '--run-latest', run, '--code-stub', '1'], {
+            RPC_MAINNET: SECRET_RPC,
+            STUB_RECEIPT: receipt('0xa2'),
+        });
+        assert.equal(r.status, 2, r.stderr);
+    }
+});
+
+test('receipt lookup: RPC unset, unreachable or answering nonsense is exit 6, never "did not land"', () => {
+    const cases = [
+        { RPC_MAINNET: '', MAINNET_RPC_URL: '' },
+        { STUB_RPC_DOWN: '1' },
+        { STUB_RECEIPT: 'not json' },
+        { STUB_RECEIPT: '"a string"' },
+        { STUB_RECEIPT: '{}' },
+        { STUB_RECEIPT: receipt('0xffff') }, // another transaction's receipt
+        { STUB_RECEIPT: receipt('0xc3', '0x7') },
+    ];
+    for (const extra of cases) {
+        for (const r of [confirmWithout('0xc3', extra), patchWithout('0xc3', extra)]) {
+            assert.equal(r.status, 6, `${JSON.stringify(extra)}: ${r.stderr}`);
+            assert.match(r.stderr, /could not be looked up/);
+            assert.doesNotMatch(r.stderr, /did not land/);
+        }
+        assert.equal(confirmWithout('0xa2', extra).status, 6);
+    }
+});
+
+test('receipt lookup: the RPC URL is in neither the arguments nor the output, even when the RPC fails', () => {
+    for (const extra of [{ STUB_RECEIPT: receipt('0xc3', '0x1', ADDR.RatchetTreasurySplit) }, { STUB_RPC_DOWN: '1' }, {}]) {
+        for (const f of [confirmWithout, patchWithout]) {
+            const log = path.join(scratchDir(), 'args');
+            const r = f('0xc3', { ...extra, STUB_LOG: log });
+            assert.equal(fs.readFileSync(log, 'utf8').trim(), 'rpc eth_getTransactionReceipt 0xc3', 'the lookup ran');
+            assert.ok(!(r.stdout + r.stderr).includes('secret-key'), 'URL not printed');
+        }
+    }
+});
+
+test('receipt lookup: a receipt in the file is used as is, with no RPC call', () => {
+    const log = path.join(scratchDir(), 'args');
+    const r = runNode(CONFIRM, ['--progress', writeProgress('pending'), '--run-latest', fullRun(), '--code-stub', '1'], {
+        RPC_MAINNET: SECRET_RPC,
+        STUB_LOG: log,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(log), 'no lookup');
+    assert.doesNotMatch(r.stdout, /ledger:record/);
 });
 
 // ---------------- patcher ----------------

@@ -187,7 +187,7 @@ contract AcceptRatchetTreasurySplitLocal is Script {
     function _step4GateAndMintPage() internal view {
         require(gate.acceptedIndex(RATCHET_V2_INDEX), "StepLockGate no longer accepts 11");
         uint256[] memory data = viewRouter.getData(keccak256("mint"), buyer);
-        require(data.length == 63, "mint page is not the 63-field view");
+        require(data.length == 73, "mint page is not the 73-field view");
         require(data[57 + 1] == _price(), "row 11 price");
         require(data[57 + 3] == usdc.balanceOf(buyer), "row 11 balance is not the splitter's prime (USDC)");
         require(data[57 + 4] == nft.balanceOf(buyer, RATCHET_V2_INDEX), "row 11 nftBalance");

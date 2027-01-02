@@ -400,7 +400,7 @@ contract AcceptProtocolNftV2Local is Script {
 
     function _step7MintPageRows() internal view {
         uint256[] memory data = viewRouter.getData(keccak256("mint"), locker);
-        require(data.length == 63, "mint page is not the 63-field view");
+        require(data.length == 73, "mint page is not the 73-field view");
         uint256[4] memory offsets = [uint256(39), 45, 51, 57];
         for (uint256 i; i < 4; ++i) {
             uint256 index = 8 + i;

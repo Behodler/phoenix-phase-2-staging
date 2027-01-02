@@ -12,7 +12,8 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 
 /// @title MintPageView
 /// @notice IPageView implementation exposing NFT minting data for the mint page.
-/// @dev Aggregates data for 10 NFT rows (6 original + 4 protocol-nft-v2 rows), plus burn totals.
+/// @dev Aggregates data for 10 NFT rows (6 original + 4 protocol-nft-v2 rows), plus burn totals and one disabled flag
+///      per row.
 ///
 ///      NFT Configuration (dispatcher index -> boosted/label token):
 ///        Index 1: EYE     - Uniboost (story-070; replaced the EYE Burner)
@@ -29,9 +30,16 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///        Index 8: EYE V2     - Uniboost V2, USDC prime (protocol-nft-v2, phStaging2 story 153)
 ///        Index 9: SCX V2     - Uniboost V2, USDC prime (protocol-nft-v2)
 ///        Index 10: FLX V2    - Uniboost V2, USDC prime (protocol-nft-v2)
-///        Index 11: Ratchet V2 - stock Uniboost with donationSplit = 100, USDC prime (protocol-nft-v2)
+///        Index 11: Ratchet V2 - RatchetTreasurySplit, USDC prime (phStaging2 stories 157 and 161; mainnet: 60% of
+///                             each mint to the nudge pot, 40% to the treasury). Local and Sepolia first deploy a
+///                             stock Uniboost with donationSplit = 100 there, then swap the splitter in.
 ///
-///      FULL OFFSET MAP (63 fields). Each row is 6 fields in this order:
+///      APPEND-ONLY FIELD RULE (load-bearing): `getNames()` is the wire contract, and consumers may cache
+///      offsets instead of resolving them by name. Never reorder, rename or repurpose an existing index: that
+///      is a silent breaking change, with no compile failure and no revert. New fields go at the end and the
+///      length grows.
+///
+///      FULL OFFSET MAP (73 fields). Each row is 6 fields in this order:
 ///        +0 allowance, +1 price, +2 growthBasisPoints, +3 balance, +4 nftBalance, +5 dispatcherIndex
 ///
 ///        Offset  Row          Dispatcher index   Name prefix
@@ -47,6 +55,14 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///        45-50   SCX V2        9                 "SCXV2-"
 ///        51-56   Flax V2      10                 "FlaxV2-"
 ///        57-62   Ratchet V2   11                 "RatchetV2-"
+///        63-72   disabled flags, one per row, in row order ("<prefix>disabled"):
+///                63 EYE (1), 64 SCX (2), 65 Flax (3), 66 USDS (4), 67 WBTC (5), 68 Ratchet (7),
+///                69 EYE V2 (8), 70 SCX V2 (9), 71 Flax V2 (10), 72 Ratchet V2 (11)
+///
+///      DISABLED FLAGS (story 162): 1 = disabled on NFTMinterV2 (minting reverts), 0 = not disabled. An
+///      UNREGISTERED V2 row also reads 0, so check that the row's `dispatcherIndex` is non-zero before
+///      trusting its flag. A disabled row keeps its price, dispatcherIndex and every other field: V1 holders'
+///      staking and Step Lock screens still read them.
 ///
 ///      Offsets 0-38 are byte-for-byte the pre-story-153 layout, so a consumer built against the
 ///      39-field view keeps working against this one. The four V2 rows are APPENDED after the
@@ -78,7 +94,8 @@ import "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 ///      Burn totals (EYE/SCX/Flax) are read from BurnRecorder and retained for ABI
 ///      compatibility; because Uniboost does not burn, these now read 0 on Anvil.
 ///
-///      Returns 63 fields total (39 original: 6 rows x 6 + 3 burn totals; then 4 V2 rows x 6).
+///      Returns 73 fields total (39 original: 6 rows x 6 + 3 burn totals; then 4 V2 rows x 6; then 10
+///      disabled flags).
 ///      The ratchet entry reads
 ///      dispatcher index 7 to stay consistent with mainnet, where the disabled bugged
 ///      pooler permanently occupies index 6.
@@ -109,8 +126,12 @@ contract MintPageView is IPageView {
     uint256 private constant BURN_FIELDS = 3;
     /// @notice Number of protocol-nft-v2 rows appended after the burn totals.
     uint256 private constant NUM_V2_TOKENS = 4;
-    /// @notice Total fields returned (63).
-    uint256 private constant TOTAL_FIELDS = (NUM_TOKENS + NUM_V2_TOKENS) * FIELDS_PER_TOKEN + BURN_FIELDS;
+    /// @notice Number of rows, and so of disabled flags.
+    uint256 private constant NUM_ROWS = NUM_TOKENS + NUM_V2_TOKENS;
+    /// @notice Offset of the first disabled flag (EYE-disabled).
+    uint256 private constant DISABLED_OFFSET = NUM_ROWS * FIELDS_PER_TOKEN + BURN_FIELDS; // 63
+    /// @notice Total fields returned (73).
+    uint256 private constant TOTAL_FIELDS = DISABLED_OFFSET + NUM_ROWS;
 
     /// @notice Offset of the first burn-total field (EYE-totalBurnt).
     uint256 private constant BURN_OFFSET = NUM_TOKENS * FIELDS_PER_TOKEN; // 36
@@ -208,6 +229,18 @@ contract MintPageView is IPageView {
         _fillNames(names, SCX_V2_OFFSET, "SCXV2-");
         _fillNames(names, FLAX_V2_OFFSET, "FlaxV2-");
         _fillNames(names, RATCHET_V2_OFFSET, "RatchetV2-");
+
+        // Disabled flags, one per row (appended; offsets 63-72)
+        names[63] = "EYE-disabled";
+        names[64] = "SCX-disabled";
+        names[65] = "Flax-disabled";
+        names[66] = "USDS-disabled";
+        names[67] = "WBTC-disabled";
+        names[68] = "Ratchet-disabled";
+        names[69] = "EYEV2-disabled";
+        names[70] = "SCXV2-disabled";
+        names[71] = "FlaxV2-disabled";
+        names[72] = "RatchetV2-disabled";
     }
 
     function getData(address user) external view returns (uint256[] memory data) {
@@ -247,6 +280,13 @@ contract MintPageView is IPageView {
         _fillTokenDataIfRegistered(data, SCX_V2_OFFSET, SCX_V2_INDEX, user);
         _fillTokenDataIfRegistered(data, FLAX_V2_OFFSET, FLAX_V2_INDEX, user);
         _fillTokenDataIfRegistered(data, RATCHET_V2_OFFSET, RATCHET_V2_INDEX, user);
+
+        // Disabled flags, in row order (index 6 has no row). An unregistered index reads 0.
+        uint8[NUM_ROWS] memory rowIndices = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11];
+        for (uint256 r = 0; r < NUM_ROWS; r++) {
+            (,,, bool disabled) = nftMinter.configs(rowIndices[r]);
+            if (disabled) data[DISABLED_OFFSET + r] = 1;
+        }
     }
 
     /// @dev Writes the six row field names `<prefix>allowance` ... `<prefix>dispatcherIndex`.
@@ -281,7 +321,7 @@ contract MintPageView is IPageView {
         internal
         view
     {
-        // Dispatcher address (for the primeToken lookup), price, and growth. `disabled` unused.
+        // Dispatcher address (for the primeToken lookup), price, and growth. `disabled` has its own field (offsets 63-72).
         (address dispatcher, uint256 price, uint256 growthBasisPoints,) = nftMinter.configs(dispatcherIndex);
 
         // The token the user actually pays to mint this NFT (e.g. USDC for the Uniboost slots).
